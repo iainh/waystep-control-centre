@@ -1,0 +1,361 @@
+//! Appearance: WayStep's theme, as WPrefs' Themes panel and the
+//! Appearance menu choose it: the theme packs and styles in the Themes
+//! and Styles directories, with a preview WayStep's own theme code draws
+//! (windows, a menu and an icon). Choosing one loads it as
+//! `waystep-setstyle` does. Below it, the pointer's theme and size.
+
+const std = @import("std");
+const toolkit = @import("toolkit");
+const wings = toolkit.wings;
+const raster = toolkit.raster;
+const font = toolkit.font;
+const proplist = toolkit.proplist;
+const PropList = proplist.PropList;
+const theme_mod = toolkit.theme;
+const ui_mod = @import("../ui.zig");
+const Ui = ui_mod.Ui;
+const Rect = ui_mod.Rect;
+const App = @import("../main.zig").App;
+const Store = @import("../store.zig").Store;
+
+const gpa = std.heap.c_allocator;
+
+const Entry = struct {
+    name: []u8,
+    path: []u8,
+    /// A theme pack (NAME.themed): a directory with a `style` file and
+    /// the images it uses.
+    pack: bool,
+};
+
+/// The preview: images and text at places in it, drawn in order.
+const Preview = struct {
+    images: std.ArrayList(struct { img: *raster.Image, r: Rect }) = .empty,
+    texts: std.ArrayList(struct { f: *font.WMFont, col: wings.Rgb, x: i32, y: i32, s: []u8 }) = .empty,
+
+    fn deinit(p: *Preview) void {
+        for (p.images.items) |i| i.img.release();
+        for (p.texts.items) |t| {
+            t.f.release();
+            gpa.free(t.s);
+        }
+        p.images.deinit(gpa);
+        p.texts.deinit(gpa);
+    }
+
+    fn add(p: *Preview, img: *raster.Image, r: Rect) void {
+        p.images.append(gpa, .{ .img = img, .r = r }) catch img.release();
+    }
+
+    fn solid(p: *Preview, col: wings.Rgb, r: Rect) void {
+        const img = raster.Image.create(gpa, @intCast(@max(r.w, 1)), @intCast(@max(r.h, 1)), false) catch return;
+        raster.clearImage(img, raster.Color.rgb(col.r, col.g, col.b));
+        p.add(img, r);
+    }
+
+    fn text(p: *Preview, f: *font.WMFont, col: wings.Rgb, x: i32, y: i32, s: []const u8) void {
+        const d = gpa.dupe(u8, s) catch return;
+        p.texts.append(gpa, .{ .f = f.retain(), .col = col, .x = x, .y = y, .s = d }) catch gpa.free(d);
+    }
+};
+
+fn rgb(col: theme_mod.Color) wings.Rgb {
+    const c8 = col.rgb8();
+    return .{ .r = c8.red, .g = c8.green, .b = c8.blue };
+}
+
+/// Finds a pack's images in the pack first.
+const PackLoader = struct {
+    store: *Store,
+    dir: ?[]const u8,
+
+    fn load(ctx: ?*anyopaque, alloc: std.mem.Allocator, file: []const u8) ?*raster.Image {
+        const l: *PackLoader = @ptrCast(@alignCast(ctx));
+        if (l.dir) |d| if (file.len > 0 and file[0] != '/') {
+            const path = std.fs.path.joinZ(gpa, &.{ d, file }) catch return null;
+            defer gpa.free(path);
+            if (raster.loadImage(alloc, path, .{})) |img| return img else |_| {}
+        };
+        const sl = l.store.imageLoader();
+        return sl.load(sl.ctx, alloc, file);
+    }
+};
+
+const font_keys = [_][]const u8{ "WindowTitleFont", "MenuTitleFont", "MenuTextFont", "IconTitleFont", "ClipTitleFont", "LargeDisplayFont" };
+
+const cursor_sizes = [_]i32{ 0, 24, 32, 48, 64 };
+const cursor_size_names = [_][]const u8{ "Default", "24", "32", "48", "64" };
+
+fn ignoreWarning(_: []const u8) void {}
+
+pub const Page = struct {
+    entries: std.ArrayList(Entry) = .empty,
+    list: Ui.ListState = .{},
+    keep_fonts: bool = false,
+    preview: Preview = .{},
+    status: []const u8 = "",
+    cursor_themes: std.ArrayList([]u8) = .empty,
+    cursor_theme: usize = 0,
+    cursor_size: usize = 0,
+
+    const preview_w = 300;
+    const preview_h = 200;
+
+    pub fn init(app: *App) Page {
+        var p: Page = .{};
+        p.scan(app, "Themes");
+        p.scan(app, "Styles");
+        std.mem.sort(Entry, p.entries.items, {}, struct {
+            fn lt(_: void, a: Entry, b: Entry) bool {
+                return std.ascii.lessThanIgnoreCase(a.name, b.name);
+            }
+        }.lt);
+        p.build(app, null);
+        p.scanCursors(app);
+        return p;
+    }
+
+    fn scan(p: *Page, app: *App, sub: []const u8) void {
+        const dirs = app.store.dataDirs(gpa, sub) catch return;
+        defer for (dirs) |d| gpa.free(d);
+        for (dirs) |dir| {
+            var d = std.Io.Dir.cwd().openDir(app.store.io, dir, .{ .iterate = true }) catch continue;
+            defer d.close(app.store.io);
+            var it = d.iterate();
+            while (it.next(app.store.io) catch null) |e| {
+                const ext = std.fs.path.extension(e.name);
+                const pack = std.mem.eql(u8, ext, ".themed") and e.kind == .directory;
+                if (!pack and !(std.mem.eql(u8, ext, ".style") and e.kind != .directory)) continue;
+                const name = e.name[0 .. e.name.len - ext.len];
+                // The user's copy hides an installed one of the same name.
+                const dup = for (p.entries.items) |x| {
+                    if (std.mem.eql(u8, x.name, name)) break true;
+                } else false;
+                if (dup) continue;
+                const path = std.fs.path.join(gpa, &.{ dir, e.name }) catch continue;
+                p.entries.append(gpa, .{ .name = gpa.dupe(u8, name) catch continue, .path = path, .pack = pack }) catch continue;
+            }
+        }
+    }
+
+    /// The xcursor themes: icon theme directories with a cursors
+    /// directory, where WayStep's cursor code looks for them.
+    fn scanCursors(p: *Page, app: *App) void {
+        const home = app.store.home();
+        const roots = [_][]const u8{
+            std.fs.path.join(gpa, &.{ home, ".icons" }) catch "",
+            std.fs.path.join(gpa, &.{ home, ".local/share/icons" }) catch "",
+            "/usr/local/share/icons",
+            "/usr/share/icons",
+        };
+        for (roots) |root| {
+            var d = std.Io.Dir.cwd().openDir(app.store.io, root, .{ .iterate = true }) catch continue;
+            defer d.close(app.store.io);
+            var it = d.iterate();
+            while (it.next(app.store.io) catch null) |e| {
+                if (e.kind != .directory and e.kind != .sym_link) continue;
+                const sub = std.fs.path.join(gpa, &.{ e.name, "cursors" }) catch continue;
+                defer gpa.free(sub);
+                d.access(app.store.io, sub, .{}) catch continue;
+                const dup = for (p.cursor_themes.items) |x| {
+                    if (std.mem.eql(u8, x, e.name)) break true;
+                } else false;
+                if (!dup) p.cursor_themes.append(gpa, gpa.dupe(u8, e.name) catch continue) catch {};
+            }
+        }
+        std.mem.sort([]u8, p.cursor_themes.items, {}, struct {
+            fn lt(_: void, a: []u8, b: []u8) bool {
+                return std.ascii.lessThanIgnoreCase(a, b);
+            }
+        }.lt);
+        if (app.store.readString(gpa, "CursorTheme")) |cur| {
+            defer gpa.free(cur);
+            for (p.cursor_themes.items, 0..) |t, i| if (std.mem.eql(u8, t, cur)) {
+                p.cursor_theme = i + 1;
+            };
+        }
+        if (app.store.readString(gpa, "CursorSize")) |cur| {
+            defer gpa.free(cur);
+            const n = std.fmt.parseInt(i32, cur, 10) catch 0;
+            for (cursor_sizes, 0..) |s, i| if (s == n) {
+                p.cursor_size = i;
+            };
+        }
+    }
+
+    /// Builds the preview of `entry` loaded over the current settings, or
+    /// of the current settings.
+    fn build(p: *Page, app: *App, entry: ?*const Entry) void {
+        p.preview.deinit();
+        p.preview = .{};
+        const dict = app.store.readDomain("WindowMaker") orelse (PropList.createDictionary(gpa) catch return);
+        defer dict.release();
+        var loader: PackLoader = .{ .store = &app.store, .dir = null };
+        if (entry) |e| {
+            const style_path = if (e.pack) std.fs.path.join(gpa, &.{ e.path, "style" }) catch return else gpa.dupe(u8, e.path) catch return;
+            defer gpa.free(style_path);
+            const style = proplist.parseFile(gpa, app.store.io, .cwd(), style_path, null) catch {
+                p.status = "This theme cannot be read.";
+                return;
+            };
+            defer style.release();
+            if (!style.isDictionary()) return;
+            if (p.keep_fonts) for (font_keys) |k| style.removeStr(k);
+            dict.merge(style, true) catch return;
+            if (e.pack) loader.dir = e.path;
+        }
+        var d = toolkit.defaults.Defaults.init(gpa, .{
+            .screen_width = 1920,
+            .screen_height = 1080,
+            .pkgdatadir = app.store.pkgdatadir,
+            .warn = ignoreWarning,
+        }) catch return;
+        defer d.deinit();
+        d.readStatic(dict) catch return;
+        _ = d.read(dict) catch return;
+        var t = theme_mod.Theme.fromDefaults(gpa, &d, .{ .ctx = &loader, .load = PackLoader.load }) catch return;
+        defer t.deinit();
+        p.paintPreview(app, &t, dict, &loader);
+    }
+
+    fn openFont(app: *App, name: []const u8) *font.WMFont {
+        return (app.lib.createFont(name) catch null) orelse app.ui.scr.normal_font.retain();
+    }
+
+    fn paintPreview(p: *Page, app: *App, t: *const theme_mod.Theme, dict: *PropList, loader: *PackLoader) void {
+        const pv = &p.preview;
+        const W = preview_w;
+        const H = preview_h;
+        // The desktop.
+        if (dict.getStr("WorkspaceBack")) |back| {
+            const head = [_]toolkit.wsback.Rect{.{ .x = 0, .y = 0, .width = W * 2, .height = H * 2 }};
+            if (toolkit.wsback.render(gpa, back, .{ .width = W * 2, .height = H * 2, .heads = &head, .smooth = true, .loader = .{ .ctx = loader, .load = PackLoader.load } })) |img| pv.add(img, .{ .w = W, .h = H }) else pv.solid(.{ .r = 0x50, .g = 0x50, .b = 0x75 }, .{ .w = W, .h = H });
+        } else pv.solid(.{ .r = 0x50, .g = 0x50, .b = 0x75 }, .{ .w = W, .h = H });
+
+        const title_font = openFont(app, t.window_title_font);
+        defer title_font.release();
+        const th = t.titleHeight(@intCast(title_font.height));
+        // An unfocused window behind, then the focused one.
+        p.window(t, title_font, th, .{ .x = 14, .y = 12, .w = 170, .h = 84 }, 1, "Terminal");
+        p.window(t, title_font, th, .{ .x = 112, .y = 52, .w = 174, .h = 94 }, 0, "Text Editor");
+
+        // A menu.
+        const mt_font = openFont(app, t.menu_title_font);
+        defer mt_font.release();
+        const mx_font = openFont(app, t.menu_text_font);
+        defer mx_font.release();
+        const items = [_][]const u8{ "Terminal", "Workspaces", "Exit" };
+        var mw: i32 = wings.textWidth(mt_font, "Applications") + 12;
+        for (items) |name| mw = @max(mw, wings.textWidth(mx_font, name) + 12);
+        const mth: i32 = @as(i32, @intCast(mt_font.height)) + 6;
+        const eh: i32 = @as(i32, @intCast(mx_font.height)) + 6;
+        const mx = 12;
+        const my = H - 12 - mth - 3 * eh;
+        pv.solid(wings.black, .{ .x = mx - 1, .y = my - 1, .w = mw + 2, .h = mth + 3 * eh + 2 });
+        if (t.menu_title_texture.render(gpa, @intCast(mw), @intCast(mth), .raised)) |img| pv.add(img, .{ .x = mx, .y = my, .w = mw, .h = mth }) else |_| {}
+        pv.text(mt_font, rgb(t.menu_title_color), mx + 5, my + 3, "Applications");
+        for (items, 0..) |name, i| {
+            const ey = my + mth + @as(i32, @intCast(i)) * eh;
+            const er: Rect = .{ .x = mx, .y = ey, .w = mw, .h = eh };
+            if (i == 1) {
+                pv.solid(rgb(t.highlight_color), er);
+                pv.text(mx_font, rgb(t.highlight_text_color), mx + 5, ey + 3, name);
+            } else {
+                if (t.menu_text_texture.render(gpa, @intCast(mw), @intCast(eh), .menu_entry)) |img| pv.add(img, er) else |_| {}
+                pv.text(mx_font, rgb(t.menu_text_color), mx + 5, ey + 3, name);
+            }
+        }
+
+        // An application icon on its tile.
+        if (t.renderIconTile()) |img| pv.add(img, .{ .x = W - 58, .y = H - 54, .w = 48, .h = 48 }) else |_| {}
+        if (raster.loadXpm(gpa, @embedFile("../icons/appearance.xpm"))) |icon| {
+            pv.add(icon, .{ .x = W - 50, .y = H - 46, .w = 32, .h = 32 });
+        } else |_| {}
+    }
+
+    fn window(p: *Page, t: *const theme_mod.Theme, title_font: *font.WMFont, th: i32, r: Rect, state: usize, title: []const u8) void {
+        const pv = &p.preview;
+        const resize = 7;
+        pv.solid(rgb(if (state == 0) t.frame_focused_border_color else t.frame_border_color), .{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 });
+        if (t.title_textures[state].render(gpa, @intCast(r.w), @intCast(th), .raised)) |img| pv.add(img, .{ .x = r.x, .y = r.y, .w = r.w, .h = th }) else |_| {}
+        pv.solid(wings.black, .{ .x = r.x, .y = r.y + th, .w = r.w, .h = 1 });
+        pv.solid(.{ .r = 0xf4, .g = 0xf4, .b = 0xf0 }, .{ .x = r.x, .y = r.y + th + 1, .w = r.w, .h = r.h - th - resize - 2 });
+        pv.solid(wings.black, .{ .x = r.x, .y = r.y + r.h - resize - 1, .w = r.w, .h = 1 });
+        if (t.resizebar_texture.render(gpa, @intCast(r.w), resize, .raised)) |img| pv.add(img, .{ .x = r.x, .y = r.y + r.h - resize, .w = r.w, .h = resize }) else |_| {}
+        const tw = wings.textWidth(title_font, title);
+        const tx = switch (t.justify) {
+            .left => r.x + 6,
+            .right => r.x + r.w - tw - 6,
+            .center => r.x + @divTrunc(r.w - tw, 2),
+        };
+        pv.text(title_font, rgb(t.title_colors[state]), tx, r.y + @divTrunc(th - @as(i32, @intCast(title_font.height)), 2), title);
+    }
+
+    fn apply(p: *Page, app: *App, e: *const Entry) void {
+        app.store.setStyle(e.path, p.keep_fonts) catch {
+            p.status = "Could not load this theme.";
+            return;
+        };
+        p.status = "";
+    }
+
+    pub fn pass(p: *Page, app: *App, area: Rect) void {
+        const u = &app.ui;
+        const lr: Rect = .{ .x = area.x, .y = area.y, .w = 220, .h = 300 };
+        const res = u.list(Ui.id("theme-list", 0), lr, p.entries.items.len, 20, &p.list, p, drawRow);
+        if (res.clicked) if (p.list.selected) |i| {
+            p.status = "";
+            p.build(app, &p.entries.items[i]);
+            p.apply(app, &p.entries.items[i]);
+        };
+
+        // The preview.
+        const pr: Rect = .{ .x = lr.x + lr.w + 16, .y = area.y, .w = preview_w, .h = preview_h };
+        u.fill(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, wings.black);
+        if (u.painting) {
+            for (p.preview.images.items) |im| u.image(im.img, .{ .x = pr.x + im.r.x, .y = pr.y + im.r.y, .w = im.r.w, .h = im.r.h });
+            for (p.preview.texts.items) |tx| u.text(tx.f, pr.x + tx.x, pr.y + tx.y, tx.col, tx.s);
+        }
+        const caption = if (p.list.selected) |i| p.entries.items[i].name else "Current look";
+        u.label(.{ .x = pr.x, .y = pr.y + pr.h + 6, .w = pr.w, .h = 16 }, caption, .{ .font = u.scr.bold_font, .alignment = .center });
+        if (u.checkBox(Ui.id("theme-fonts", 0), .{ .x = pr.x, .y = pr.y + pr.h + 34, .w = pr.w, .h = 20 }, "Keep my fonts when changing theme", &p.keep_fonts)) {
+            if (p.list.selected) |i| p.build(app, &p.entries.items[i]);
+        }
+        if (p.status.len > 0) u.label(.{ .x = pr.x, .y = pr.y + pr.h + 62, .w = pr.w, .h = 14 }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+
+        // The pointer.
+        const cr: Rect = .{ .x = area.x, .y = lr.y + lr.h + 16, .w = area.w, .h = area.y + area.h - lr.y - lr.h - 16 };
+        u.frameBox(cr, "Pointer");
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(gpa);
+        names.append(gpa, "Default") catch {};
+        for (p.cursor_themes.items) |t| names.append(gpa, t) catch {};
+        const cy = cr.y + 28;
+        u.label(.{ .x = cr.x + 14, .y = cy + 3, .w = 60, .h = 16 }, "Theme", .{});
+        if (u.popUp(Ui.id("cursor-theme", 0), .{ .x = cr.x + 70, .y = cy, .w = 200, .h = 22 }, names.items, &p.cursor_theme, true)) {
+            const v = if (p.cursor_theme == 0) "\"\"" else std.fmt.allocPrint(gpa, "\"{s}\"", .{p.cursor_themes.items[p.cursor_theme - 1]}) catch return;
+            defer if (p.cursor_theme != 0) gpa.free(v);
+            app.store.write("CursorTheme", v) catch {
+                p.status = "Could not save the pointer theme.";
+            };
+        }
+        u.label(.{ .x = cr.x + 300, .y = cy + 3, .w = 50, .h = 16 }, "Size", .{});
+        if (u.popUp(Ui.id("cursor-size", 0), .{ .x = cr.x + 350, .y = cy, .w = 100, .h = 22 }, &cursor_size_names, &p.cursor_size, true)) {
+            var buf: [16]u8 = undefined;
+            app.store.write("CursorSize", std.fmt.bufPrint(&buf, "{d}", .{cursor_sizes[p.cursor_size]}) catch "0") catch {
+                p.status = "Could not save the pointer size.";
+            };
+        }
+        u.label(.{ .x = cr.x + 14, .y = cy + 30, .w = cr.w - 28, .h = 14 }, "Programs already running keep the pointer they loaded.", .{ .font = u.small_font });
+    }
+
+    fn drawRow(p: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {
+        const e = p.entries.items[i];
+        const fh: i32 = @intCast(u.scr.normal_font.height);
+        u.text(u.scr.normal_font, r.x + 4, r.y + @divTrunc(r.h - fh, 2), wings.black, e.name);
+        if (e.pack) {
+            const w = wings.textWidth(u.small_font, "theme");
+            u.text(u.small_font, r.x + r.w - w - 6, r.y + @divTrunc(r.h - @as(i32, @intCast(u.small_font.height)), 2), wings.dark_gray, "theme");
+        }
+    }
+};

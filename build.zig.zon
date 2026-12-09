@@ -1,0 +1,19 @@
+.{
+    .name = .waystep_control_centre,
+    .version = "0.1.0",
+    .fingerprint = 0x744525298972d39a,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // WayStep's WINGs widgets, text, raster images and defaults
+        // domains, built from its source tree (src/toolkit.zig).
+        .waystep = .{ .path = "../waystep" },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "data",
+        "COPYING",
+        "README.md",
+    },
+}

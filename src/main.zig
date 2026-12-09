@@ -1,0 +1,237 @@
+//! waystep-control-centre: WayStep's settings in one window, in the manner
+//! of Window Maker's WPrefs drawn with WayStep's WINGs, and laid out like
+//! GNOME Settings and macOS System Settings: sections in a sidebar, one
+//! page at a time. Changes apply as they are made, written to the same
+//! defaults domains WayStep's tools write.
+
+const std = @import("std");
+const c = @import("c");
+const toolkit = @import("toolkit");
+const build_options = @import("build_options");
+const wings = toolkit.wings;
+const raster = toolkit.raster;
+const Window = @import("window.zig");
+const ui_mod = @import("ui.zig");
+const Ui = ui_mod.Ui;
+const Rect = ui_mod.Rect;
+const Store = @import("store.zig").Store;
+const Displays = @import("pages/displays.zig").Page;
+const Background = @import("pages/background.zig").Page;
+const Appearance = @import("pages/appearance.zig").Page;
+
+const gpa = std.heap.c_allocator;
+
+pub const width = 760;
+pub const height = 520;
+const sidebar_w = 168;
+const row_h = 64;
+
+const Section = enum { displays, background, appearance };
+
+const sections = [_]struct { section: Section, title: []const u8, icon: []const u8 }{
+    .{ .section = .displays, .title = "Displays", .icon = @embedFile("icons/displays.xpm") },
+    .{ .section = .background, .title = "Background", .icon = @embedFile("icons/background.xpm") },
+    .{ .section = .appearance, .title = "Appearance", .icon = @embedFile("icons/appearance.xpm") },
+};
+
+pub const App = struct {
+    win: *Window.Window,
+    ui: Ui,
+    store: Store,
+    lib: *toolkit.font.Library,
+    current: Section = .displays,
+    /// Each section's icon on the sidebar's gray and on a selected row's
+    /// white.
+    icons: [sections.len][2]*raster.Image,
+    displays: Displays,
+    background: Background,
+    appearance: Appearance,
+    /// A one-second tick for pages that count down.
+    timer_fd: i32,
+    ticking: bool = false,
+
+    /// The area pages lay themselves out in, below the page title.
+    pub fn pageArea() Rect {
+        return .{ .x = sidebar_w + 20, .y = 56, .w = width - sidebar_w - 40, .h = height - 56 - 16 };
+    }
+
+    /// Starts or stops the one-second tick.
+    pub fn tick(app: *App, on: bool) void {
+        if (on == app.ticking) return;
+        app.ticking = on;
+        var spec = std.mem.zeroes(c.struct_itimerspec);
+        if (on) {
+            spec.it_value.tv_sec = 1;
+            spec.it_interval.tv_sec = 1;
+        }
+        _ = c.timerfd_settime(app.timer_fd, 0, &spec, null);
+    }
+
+    pub fn redraw(app: *App) void {
+        app.win.redraw();
+    }
+
+    fn pass(app: *App) void {
+        const u = &app.ui;
+        // The sidebar, a shade darker than the page.
+        u.fill(.{ .w = sidebar_w, .h = height }, .{ .r = 0x9e, .g = 0x9a, .b = 0x9e });
+        u.fill(.{ .x = sidebar_w, .w = width - sidebar_w, .h = height }, wings.gray);
+        if (u.painting) {
+            wings.line(u.cv(), sidebar_w - 2, 0, sidebar_w - 2, height, wings.dark_gray);
+            wings.line(u.cv(), sidebar_w - 1, 0, sidebar_w - 1, height, wings.white);
+        }
+        for (sections, 0..) |s, i| {
+            const r: Rect = .{ .x = 8, .y = 12 + @as(i32, @intCast(i)) * (row_h + 4), .w = sidebar_w - 18, .h = row_h };
+            const sel = app.current == s.section;
+            if (u.pressIn(Ui.id("section", i), r) != null and !sel) {
+                app.current = s.section;
+                app.leavePages();
+            }
+            _ = u.released(Ui.id("section", i));
+            if (sel) {
+                u.fill(r, wings.white);
+                u.relief(r, .sunken);
+            }
+            u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + 8, .w = 48, .h = 48 });
+            const fh: i32 = @intCast(u.scr.bold_font.height);
+            u.text(u.scr.bold_font, r.x + 64, r.y + @divTrunc(row_h - fh, 2), wings.black, s.title);
+        }
+        // The page.
+        const title = sections[@intFromEnum(app.current)].title;
+        u.text(u.title_font, sidebar_w + 20, 16, wings.black, title);
+        const area = pageArea();
+        switch (app.current) {
+            .displays => app.displays.pass(app, area),
+            .background => app.background.pass(app, area),
+            .appearance => app.appearance.pass(app, area),
+        }
+    }
+
+    /// The page being left closes its pop-ups and stops counting down.
+    fn leavePages(app: *App) void {
+        app.displays.leave(app);
+    }
+
+    fn paint(ctx: *anyopaque, frame: *Window.Frame) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.ui.begin(.none, frame);
+        app.pass();
+        app.ui.end();
+        app.ui.changed = false;
+    }
+
+    fn input(ctx: *anyopaque, ev: Window.Input) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        const u = &app.ui;
+        const e: ui_mod.Event = switch (ev) {
+            .motion => |m| blk: {
+                u.mx = m.x;
+                u.my = m.y;
+                break :blk .motion;
+            },
+            .leave => blk: {
+                u.mx = -1;
+                u.my = -1;
+                break :blk .motion;
+            },
+            .press => |p| .{ .press = .{ .button = p.button, .time = p.time } },
+            .release => |r| .{ .release = r.button },
+            .scroll => |s| .{ .scroll = s.steps },
+            .key => |k| .{ .key = .{ .sym = k.sym, .mods = k.mods, .utf8 = k.utf8 } },
+        };
+        u.begin(e, null);
+        app.pass();
+        u.end();
+        if (u.changed or e != .motion) app.win.redraw();
+        u.changed = false;
+    }
+
+    fn onTick(ctx: *anyopaque) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.displays.tick(app);
+        app.win.redraw();
+    }
+};
+
+/// An XPM icon flattened onto `back`.
+fn loadIcon(data: []const u8, back: wings.Rgb) !*raster.Image {
+    const icon = try raster.loadXpm(gpa, data);
+    defer icon.release();
+    const img = try raster.Image.create(gpa, icon.width, icon.height, false);
+    raster.clearImage(img, raster.Color.rgb(back.r, back.g, back.b));
+    raster.combineImages(img, icon);
+    return img;
+}
+
+/// WINGs' SystemFont, BoldSystemFont and DefaultFontSize from WMGLOBAL.
+fn fontConfig(store: *Store) wings.FontConfig {
+    var cfg: wings.FontConfig = .{};
+    if (store.read("WMGLOBAL", "SystemFont")) |v| {
+        defer v.release();
+        if (v.getString()) |s| cfg.system_font = gpa.dupe(u8, s) catch cfg.system_font;
+    }
+    if (store.read("WMGLOBAL", "BoldSystemFont")) |v| {
+        defer v.release();
+        if (v.getString()) |s| cfg.bold_system_font = gpa.dupe(u8, s) catch cfg.bold_system_font;
+    }
+    if (store.read("WMGLOBAL", "DefaultFontSize")) |v| {
+        defer v.release();
+        if (v.getString()) |s| if (std.fmt.parseInt(i32, s, 10)) |n| {
+            if (n > 0) cfg.default_font_size = n;
+        } else |_| {};
+    }
+    return cfg;
+}
+
+fn usage() u8 {
+    std.debug.print(
+        \\Usage: waystep-control-centre [--page displays|background|appearance]
+        \\
+        \\Changes WayStep's displays, background and theme.
+        \\
+    , .{});
+    return 1;
+}
+
+pub fn main(init: std.process.Init) u8 {
+    const args = init.minimal.args.toSlice(init.arena.allocator()) catch return 1;
+    var start: Section = .displays;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--version") or std.mem.eql(u8, a, "-v")) {
+            std.debug.print("waystep-control-centre {s}\n", .{build_options.version});
+            return 0;
+        } else if (std.mem.eql(u8, a, "--page") and i + 1 < args.len) {
+            i += 1;
+            start = std.meta.stringToEnum(Section, args[i]) orelse return usage();
+        } else return usage();
+    }
+    return run(init, start) catch |e| {
+        std.debug.print("waystep-control-centre: {t}\n", .{e});
+        return 1;
+    };
+}
+
+fn run(init: std.process.Init, start: Section) !u8 {
+    toolkit.proplist.setCaseSensitive(false);
+    const app = try gpa.create(App);
+    app.store = Store.init(gpa, init.io, init.environ_map);
+    app.lib = try gpa.create(toolkit.font.Library);
+    app.lib.* = try toolkit.font.Library.init(gpa, .{});
+    app.ui = try Ui.init(app.lib, fontConfig(&app.store));
+    app.current = start;
+    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, wings.gray), try loadIcon(s.icon, wings.white) };
+    app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
+    app.ticking = false;
+    app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input }, "WayStep Control Centre", "waystep-control-centre", width, height);
+    app.displays = Displays.init(app);
+    app.background = Background.init(app);
+    app.appearance = Appearance.init(app);
+    app.win.run(app.timer_fd, App.onTick);
+    return 0;
+}
+
+test {
+    _ = @import("pages/background.zig");
+}

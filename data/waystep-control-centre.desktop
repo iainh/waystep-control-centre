@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WayStep Control Centre
+GenericName=Settings
+Comment=Change WayStep's displays, background and theme
+Exec=waystep-control-centre
+Icon=preferences-system
+Categories=Settings;DesktopSettings;
+OnlyShowIn=waystep;
