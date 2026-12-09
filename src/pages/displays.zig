@@ -3,8 +3,10 @@
 //! GNOME Settings and macOS lay theirs out: the displays as boxes to drag
 //! into place, and the chosen display's settings below. Applying asks to
 //! keep the change and puts the old one back after 15 seconds, so a mode
-//! the screen cannot show undoes itself. Keeping it saves the scales in
-//! OutputScales; resolutions and the arrangement last for the session.
+//! the screen cannot show undoes itself. Keeping it saves every display's
+//! mode, position, scale and on or off state in WayStep's OutputLayout,
+//! under its make, model and serial number, so it follows the monitor to
+//! another connector.
 
 const std = @import("std");
 const toolkit = @import("toolkit");
@@ -107,14 +109,14 @@ pub const Page = struct {
         app.tick(true);
     }
 
-    /// Keeps the applied change and saves the scales in OutputScales.
+    /// Keeps the applied change and saves it in OutputLayout.
     fn keep(p: *Page, app: *App) void {
         const o = p.outputs orelse return;
         p.countdown = 0;
         p.edited = false;
         app.tick(false);
         const dict = blk: {
-            if (app.store.read("WindowMaker", "OutputScales")) |v| {
+            if (app.store.read("WindowMaker", "OutputLayout")) |v| {
                 defer v.release();
                 if (v.isDictionary()) break :blk v.deepCopy(gpa) catch return;
             }
@@ -122,17 +124,20 @@ pub const Page = struct {
         };
         defer dict.release();
         for (o.heads.items, p.pending.items) |h, s| {
-            if (!s.enabled or h.name.len == 0) continue;
-            var buf: [32]u8 = undefined;
-            const v = PropList.createString(gpa, std.fmt.bufPrint(&buf, "{d}", .{s.scale}) catch continue) catch continue;
+            if (h.name.len == 0) continue;
+            const key = h.id() catch continue;
+            defer gpa.free(key);
+            const text = entryText(h, s) catch continue;
+            defer gpa.free(text);
+            const v = toolkit.proplist.parse(gpa, text, null) catch continue;
             defer v.release();
-            dict.putStr(h.name, v) catch {};
+            dict.putStr(key, v) catch {};
         }
-        app.store.writePl("OutputScales", dict) catch {
-            p.status = "The settings apply, but the scales could not be saved.";
+        app.store.writePl("OutputLayout", dict) catch {
+            p.status = "The settings apply, but could not be saved.";
             return;
         };
-        p.status = "Kept. Scales are saved; resolution and arrangement last for this session.";
+        p.status = "Kept and saved.";
     }
 
     pub fn pass(p: *Page, app: *App, area: Rect) void {
@@ -513,6 +518,21 @@ pub const Page = struct {
         }
     }
 };
+
+/// A display's OutputLayout entry as property list text.
+fn entryText(h: *const Head, s: Setting) ![]u8 {
+    if (!s.enabled) return gpa.dupe(u8, "{ Enabled = NO; }");
+    const m = s.mode orelse h.current;
+    var mode_buf: [64]u8 = undefined;
+    const mode: []const u8 = if (m) |mm|
+        (if (mm.refresh > 0)
+            try std.fmt.bufPrint(&mode_buf, "Mode = \"{d}x{d}@{d}\"; ", .{ mm.width, mm.height, @as(f64, @floatFromInt(mm.refresh)) / 1000 })
+        else
+            try std.fmt.bufPrint(&mode_buf, "Mode = \"{d}x{d}\"; ", .{ mm.width, mm.height }))
+    else
+        "";
+    return std.fmt.allocPrint(gpa, "{{ Enabled = YES; {s}Position = \"{d},{d}\"; Scale = \"{d}\"; }}", .{ mode, s.x, s.y, s.scale });
+}
 
 fn preferredMode(h: *const Head) ?*Mode {
     for (h.modes.items) |m| if (m.preferred) return m;

@@ -21,6 +21,9 @@ pub const Head = struct {
     manager: *Outputs,
     name: []u8 = &.{},
     description: []u8 = &.{},
+    make: []u8 = &.{},
+    model: []u8 = &.{},
+    serial: []u8 = &.{},
     width_mm: i32 = 0,
     height_mm: i32 = 0,
     modes: std.ArrayList(*Mode) = .empty,
@@ -41,6 +44,14 @@ pub const Head = struct {
         return .{ w, hh };
     }
 
+    /// Who the display is, as WayStep's OutputLayout names it:
+    /// make|model|serial when it reports a serial number, else its
+    /// connector's name. The caller frees it.
+    pub fn id(h: *const Head) ![]u8 {
+        if (h.serial.len > 0) return std.fmt.allocPrint(gpa, "{s}|{s}|{s}", .{ h.make, h.model, h.serial });
+        return gpa.dupe(u8, h.name);
+    }
+
     fn deinit(h: *Head) void {
         for (h.modes.items) |m| {
             c.zwlr_output_mode_v1_destroy(m.wl);
@@ -49,6 +60,7 @@ pub const Head = struct {
         h.modes.deinit(gpa);
         gpa.free(h.name);
         gpa.free(h.description);
+        inline for (.{ "make", "model", "serial" }) |f| gpa.free(@field(h, f));
         c.zwlr_output_head_v1_destroy(h.wl);
     }
 };
@@ -140,9 +152,9 @@ pub const Outputs = struct {
         .transform = onTransform,
         .scale = onScale,
         .finished = onHeadFinished,
-        .make = onIgnoreString,
-        .model = onIgnoreString,
-        .serial_number = onIgnoreString,
+        .make = onMake,
+        .model = onModel,
+        .serial_number = onSerial,
         .adaptive_sync = onAdaptiveSync,
     };
 
@@ -216,7 +228,19 @@ pub const Outputs = struct {
         o.notify();
     }
 
-    fn onIgnoreString(_: ?*anyopaque, _: ?*c.struct_zwlr_output_head_v1, _: [*c]const u8) callconv(.c) void {}
+    fn setString(field: *[]u8, s: [*c]const u8) void {
+        gpa.free(field.*);
+        field.* = gpa.dupe(u8, std.mem.span(s)) catch &.{};
+    }
+    fn onMake(data: ?*anyopaque, _: ?*c.struct_zwlr_output_head_v1, s: [*c]const u8) callconv(.c) void {
+        setString(&head(data).make, s);
+    }
+    fn onModel(data: ?*anyopaque, _: ?*c.struct_zwlr_output_head_v1, s: [*c]const u8) callconv(.c) void {
+        setString(&head(data).model, s);
+    }
+    fn onSerial(data: ?*anyopaque, _: ?*c.struct_zwlr_output_head_v1, s: [*c]const u8) callconv(.c) void {
+        setString(&head(data).serial, s);
+    }
     fn onAdaptiveSync(_: ?*anyopaque, _: ?*c.struct_zwlr_output_head_v1, _: u32) callconv(.c) void {}
 
     const mode_listener: c.struct_zwlr_output_mode_v1_listener = .{

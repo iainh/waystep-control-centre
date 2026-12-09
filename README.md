@@ -7,7 +7,7 @@ sections in a sidebar and changes applied as they are made.
 
 | Section | What it sets |
 | --- | --- |
-| Displays | Each display's resolution, refresh rate and scale, and how the displays are arranged, through wlr-output-management. Apply asks to keep the change and goes back after 15 seconds. Kept scales are saved in `OutputScales`; resolution and arrangement last for the session. |
+| Displays | Each display's resolution, refresh rate and scale, and how the displays are arranged, through wlr-output-management. Apply asks to keep the change and goes back after 15 seconds. A kept change is saved in WayStep's `OutputLayout`, under each monitor's make, model and serial number. |
 | Background | `WorkspaceBack`: a colour, a two-colour gradient, or a picture from the Backgrounds directories or any file, stretched, fitted, filling, centred or tiled. |
 | Appearance | The theme pack or style, loaded as `waystep-setstyle` loads it, optionally keeping your fonts, with a preview; the pointer's theme and size (`CursorTheme`, `CursorSize`). |
 
