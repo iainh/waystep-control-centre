@@ -172,11 +172,20 @@ pub const Ui = struct {
         }
     }
 
-    /// Ends the pass: paints the open menu over everything, and drops the
-    /// pointer capture on a release nobody took.
+    /// Ends the pass: drops the pointer capture on a release nobody took.
     pub fn end(ui: *Ui) void {
         if (ui.ev == .release) ui.active = null;
-        if (ui.painting) if (ui.menu) |*m| ui.paintMenu(m);
+    }
+
+    /// Paints the open menu, which lies over everything (the window's
+    /// overlay), and returns its rectangle.
+    pub fn overlay(ui: *Ui, frame: *Window.Frame) ?[4]i32 {
+        if (ui.menu == null) return null;
+        const m = &ui.menu.?;
+        ui.frame = frame;
+        ui.painting = true;
+        ui.paintMenu(m);
+        return .{ m.rect.x, m.rect.y, m.rect.w, m.rect.h * @as(i32, @intCast(m.items.items.len)) };
     }
 
     fn closeMenu(ui: *Ui) void {

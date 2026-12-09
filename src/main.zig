@@ -120,6 +120,11 @@ pub const App = struct {
         app.ui.changed = false;
     }
 
+    fn overlay(ctx: *anyopaque, frame: *Window.Frame) ?[4]i32 {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        return app.ui.overlay(frame);
+    }
+
     fn input(ctx: *anyopaque, ev: Window.Input) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         const u = &app.ui;
@@ -224,7 +229,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
     for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, wings.gray), try loadIcon(s.icon, wings.white) };
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
-    app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input }, "WayStep Control Centre", "waystep-control-centre", width, height);
+    app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "WayStep Control Centre", "waystep-control-centre", width, height);
     app.displays = Displays.init(app);
     app.background = Background.init(app);
     app.appearance = Appearance.init(app);

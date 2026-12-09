@@ -19,6 +19,11 @@ pub const Handler = struct {
     /// pixels.
     paint: *const fn (ctx: *anyopaque, frame: *Frame) void,
     input: *const fn (ctx: *anyopaque, ev: Input) void,
+    /// Paint what lies over everything, such as an open pop-up menu, and
+    /// return its rectangle (x, y, w, h), or null when there is nothing.
+    /// On a scaled output its text and images are drawn after the window's,
+    /// so the window's text cannot show through it.
+    overlay: *const fn (ctx: *anyopaque, frame: *Frame) ?[4]i32,
 };
 
 pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false };
@@ -232,15 +237,22 @@ pub const Window = struct {
         const dh: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(lh)) * s));
         const buf = w.buffer(dw, dh) orelse return;
         if (s == 1) {
+            _ = w.handler.overlay(w.handler.ctx, &frame);
             toXrgb(buf.data, pixels);
         } else {
             const dev = gpa.alloc(u8, buf.data.len) catch return;
             defer gpa.free(dev);
-            upscale(pixels, lw, lh, dev, @intCast(dw), @intCast(dh), s);
+            const all = [4]i32{ 0, 0, w.width, w.height };
             const cv: font.Canvas = .{ .width = @intCast(dw), .height = @intCast(dh), .pixels = dev, .scale = s };
-            // Images first, so text painted over them stays on top.
-            for (frame.pictures.items) |p| drawImage(cv, p.image, cv.dev(p.x), cv.dev(p.y), cv.dev(p.x + p.w) - cv.dev(p.x), cv.dev(p.y + p.h) - cv.dev(p.y));
-            log.replay(cv, 0, 0);
+            finish(&frame, &log, pixels, lw, lh, cv, all);
+            // The overlay: painted on the logical canvas with a log of its
+            // own, then shown over the finished window.
+            for (frame.pictures.items) |p| p.image.release();
+            frame.pictures.clearRetainingCapacity();
+            var olog: font.DeviceLog = .{ .gpa = gpa };
+            defer olog.deinit();
+            frame.cv.log = &olog;
+            if (w.handler.overlay(w.handler.ctx, &frame)) |r| finish(&frame, &olog, pixels, lw, lh, cv, r);
             toXrgb(buf.data, dev);
         }
         const surface = w.surface.?;
@@ -591,13 +603,29 @@ fn toXrgb(dst: []u8, src: []const u8) void {
     }
 }
 
-/// Each device pixel takes the logical pixel it falls in.
-fn upscale(src: []const u8, sw: u32, sh: u32, dst: []u8, dw: u32, dh: u32, s: f32) void {
-    var y: u32 = 0;
-    while (y < dh) : (y += 1) {
+/// Shows the logical rectangle `r` of a painted frame on the device
+/// canvas `cv`: its pixels upscaled, then its images, then its text and
+/// lines, all clipped to `r`.
+fn finish(frame: *const Frame, log: *const font.DeviceLog, pixels: []const u8, lw: u32, lh: u32, cv: font.Canvas, r: [4]i32) void {
+    const x0: u32 = @intCast(std.math.clamp(cv.dev(r[0]), 0, @as(i32, @intCast(cv.width))));
+    const y0: u32 = @intCast(std.math.clamp(cv.dev(r[1]), 0, @as(i32, @intCast(cv.height))));
+    const x1: u32 = @intCast(std.math.clamp(cv.dev(r[0] + r[2]), 0, @as(i32, @intCast(cv.width))));
+    const y1: u32 = @intCast(std.math.clamp(cv.dev(r[1] + r[3]), 0, @as(i32, @intCast(cv.height))));
+    upscale(pixels, lw, lh, cv.pixels, cv.width, cv.scale, x0, y0, x1, y1);
+    const clipped = cv.clipped(r[0], r[1], r[0] + r[2], r[1] + r[3]);
+    // Images first, so text painted over them stays on top.
+    for (frame.pictures.items) |p| drawImage(cv, p.image, cv.dev(p.x), cv.dev(p.y), cv.dev(p.x + p.w) - cv.dev(p.x), cv.dev(p.y + p.h) - cv.dev(p.y));
+    log.replay(clipped, 0, 0);
+}
+
+/// Each device pixel from (x0, y0) to (x1, y1) takes the logical pixel it
+/// falls in.
+fn upscale(src: []const u8, sw: u32, sh: u32, dst: []u8, dw: u32, s: f32, x0: u32, y0: u32, x1: u32, y1: u32) void {
+    var y: u32 = y0;
+    while (y < y1) : (y += 1) {
         const sy = @min(sh - 1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(y)) / s)));
-        var x: u32 = 0;
-        while (x < dw) : (x += 1) {
+        var x: u32 = x0;
+        while (x < x1) : (x += 1) {
             const sx = @min(sw - 1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(x)) / s)));
             const so = (@as(usize, sy) * sw + sx) * 4;
             const do_ = (@as(usize, y) * dw + x) * 4;
