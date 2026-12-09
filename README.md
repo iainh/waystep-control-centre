@@ -8,7 +8,7 @@ sections in a sidebar and changes applied as they are made.
 | Section | What it sets |
 | --- | --- |
 | Displays | Each display's resolution, refresh rate and scale, and how the displays are arranged, through wlr-output-management. Apply asks to keep the change and goes back after 15 seconds. A kept change is saved in WayStep's `OutputLayout`, under each monitor's make, model and serial number. |
-| Background | `WorkspaceBack`: a colour, a two-colour gradient, or a picture from the Backgrounds directories or any file, stretched, fitted, filling, centred or tiled. |
+| Background | `WorkspaceBack`: a colour, a two-colour gradient, or a picture, stretched, fitted, filling, centred or tiled. Pictures come from WayStep's Backgrounds, the system's wallpapers (`$XDG_DATA_DIRS/wallpapers` and `/backgrounds`, KDE wallpaper packages included), `~/Pictures`, and folders you add by typing their path; added folders are kept in `~/.config/waystep/ControlCentre`. |
 | Appearance | The theme pack or style, loaded as `waystep-setstyle` loads it, optionally keeping your fonts, with a preview; the pointer's theme and size (`CursorTheme`, `CursorSize`). |
 
 It writes the defaults domains with the same code as WayStep's
@@ -28,8 +28,9 @@ requirements it needs `wayland-client` and `wayland-protocols`.
 zig build -Doptimize=ReleaseSafe --prefix /usr/local install
 ```
 
-Use the same `--prefix`, `-Ddatadir` and `-Dsysconfdir` as WayStep so it
-finds WayStep's data and global defaults, or set `WAYSTEP_PKGDATADIR` and
-`WAYSTEP_PKGCONFDIR`.
+It finds WayStep's data and global defaults where it was built to look,
+else in `$XDG_DATA_DIRS/waystep` and the matching `etc/waystep` or
+`/etc/waystep`, so it runs from its build tree beside an installed
+WayStep. `WAYSTEP_PKGDATADIR` and `WAYSTEP_PKGCONFDIR` override both.
 
 Licence: GPL-2.0-or-later, like WayStep. See `COPYING`.

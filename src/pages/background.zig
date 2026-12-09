@@ -129,8 +129,48 @@ fn color(pl: *const PropList, i: usize) ?wings.Rgb {
     return .{ .r = col.red, .g = col.green, .b = col.blue };
 }
 
-/// An image in a Backgrounds directory.
-const Entry = struct { name: []u8, path: [:0]u8, thumb: ?*raster.Image = null };
+/// A picture that can be chosen, and the source it was found in.
+const Entry = struct { name: []u8, path: [:0]u8, source: usize };
+
+/// Where pictures come from: WayStep's backgrounds, the system's
+/// wallpapers, the Pictures folder, or a folder the user added.
+const Source = struct {
+    name: []u8,
+    dirs: std.ArrayList([]u8) = .empty,
+    /// A folder the user added; it can be removed.
+    folder: ?[]u8 = null,
+
+    fn deinit(s: *Source) void {
+        gpa.free(s.name);
+        for (s.dirs.items) |d| gpa.free(d);
+        s.dirs.deinit(gpa);
+        if (s.folder) |f| gpa.free(f);
+    }
+};
+
+/// The folders the user added, in the control centre's own domain.
+const folders_domain = "ControlCentre";
+const folders_key = "BackgroundFolders";
+
+const image_extensions = [_][]const u8{ ".jpg", ".jpeg", ".png", ".xpm", ".ppm", ".pnm" };
+
+fn isImage(name: []const u8) bool {
+    const ext = std.fs.path.extension(name);
+    for (image_extensions) |k| if (std.ascii.eqlIgnoreCase(ext, k)) return true;
+    return false;
+}
+
+/// How well an image of a KDE wallpaper package, named WxH.png, suits a
+/// desktop: closest to 16:9, then the largest. Lower is better.
+fn packageScore(name: []const u8) ?f64 {
+    const stem = name[0 .. name.len - std.fs.path.extension(name).len];
+    const x = std.mem.indexOfScalar(u8, stem, 'x') orelse return null;
+    const w = std.fmt.parseFloat(f64, stem[0..x]) catch return null;
+    const h = std.fmt.parseFloat(f64, stem[x + 1 ..]) catch return null;
+    if (w <= 0 or h <= 0) return null;
+    // Aspect first; area only breaks ties.
+    return @round(@abs(@log(w / h) - @log(16.0 / 9.0)) * 1000) * 1e9 - w * h;
+}
 
 pub const Page = struct {
     spec: Spec = .{},
@@ -142,6 +182,11 @@ pub const Page = struct {
     /// gradient's second.
     well: usize = 0,
     images: std.ArrayList(Entry) = .empty,
+    sources: std.ArrayList(Source) = .empty,
+    /// The source shown: 0 for all of them, else 1 + its index.
+    source: usize = 0,
+    /// The indexes in `images` of the pictures shown.
+    shown: std.ArrayList(usize) = .empty,
     list: Ui.ListState = .{},
     path_field: wings.TextField,
     preview: ?*raster.Image = null,
@@ -167,45 +212,241 @@ pub const Page = struct {
         if (p.current) |c| {
             if (Spec.fromTexture(c)) |s| p.spec = s else p.foreign = true;
         }
-        p.path_field.setText(if (p.spec.kind == .image) p.spec.image else "");
         p.render(app);
     }
 
-    /// Lists the images in the user's and WayStep's Backgrounds.
+    /// Finds the sources and the pictures in them.
     fn scan(p: *Page, app: *App) void {
-        const dirs = app.store.dataDirs(gpa, "Backgrounds") catch return;
-        defer for (dirs) |d| gpa.free(d);
-        for (dirs) |dir| {
-            var d = std.Io.Dir.cwd().openDir(app.store.io, dir, .{ .iterate = true }) catch continue;
-            defer d.close(app.store.io);
-            var it = d.iterate();
-            while (it.next(app.store.io) catch null) |e| {
-                if (e.kind == .directory) continue;
-                const ext = std.fs.path.extension(e.name);
-                const known = [_][]const u8{ ".jpg", ".jpeg", ".png", ".xpm", ".ppm" };
-                const ok = for (known) |k| {
-                    if (std.ascii.eqlIgnoreCase(ext, k)) break true;
-                } else false;
-                if (!ok) continue;
-                const path = std.fs.path.joinZ(gpa, &.{ dir, e.name }) catch continue;
-                p.images.append(gpa, .{ .name = gpa.dupe(u8, e.name) catch continue, .path = path }) catch continue;
-            }
+        for (p.images.items) |e| {
+            gpa.free(e.name);
+            gpa.free(e.path);
         }
+        p.images.clearRetainingCapacity();
+        for (p.sources.items) |*s| s.deinit();
+        p.sources.clearRetainingCapacity();
+
+        var waystep: std.ArrayList([]u8) = .empty;
+        if (app.store.dataDirs(gpa, "Backgrounds")) |d| waystep.appendSlice(gpa, &d) catch {} else |_| {}
+        var more = app.store.systemDataDirs(gpa, "waystep/Backgrounds");
+        waystep.appendSlice(gpa, more.items) catch {};
+        more.deinit(gpa);
+        p.addSource(app, "WayStep backgrounds", waystep, null);
+
+        var system = app.store.systemDataDirs(gpa, "wallpapers");
+        var gnome = app.store.systemDataDirs(gpa, "backgrounds");
+        system.appendSlice(gpa, gnome.items) catch {};
+        gnome.deinit(gpa);
+        p.addSource(app, "System wallpapers", system, null);
+
+        var pics: std.ArrayList([]u8) = .empty;
+        if (std.fs.path.join(gpa, &.{ app.store.home(), "Pictures" })) |d| pics.append(gpa, d) catch gpa.free(d) else |_| {}
+        p.addSource(app, "Pictures", pics, null);
+
+        if (app.store.read(folders_domain, folders_key)) |list| {
+            defer list.release();
+            if (list.isArray()) for (list.items()) |item| {
+                const path = item.getString() orelse continue;
+                var dirs: std.ArrayList([]u8) = .empty;
+                dirs.append(gpa, gpa.dupe(u8, path) catch continue) catch continue;
+                p.addSource(app, path, dirs, gpa.dupe(u8, path) catch null);
+            };
+        }
+
         std.mem.sort(Entry, p.images.items, {}, struct {
             fn lt(_: void, a: Entry, b: Entry) bool {
                 return std.ascii.lessThanIgnoreCase(a.name, b.name);
             }
         }.lt);
+        p.source = @min(p.source, p.sources.items.len);
+        p.filter();
+    }
+
+    /// Adds a source over `dirs` (taking them) and the pictures in them.
+    /// A built-in source with no pictures is left out; an added folder
+    /// stays, so it can be removed.
+    fn addSource(p: *Page, app: *App, name: []const u8, dirs: std.ArrayList([]u8), folder: ?[]u8) void {
+        var s: Source = .{ .name = abbreviate(app, name), .dirs = dirs, .folder = folder };
+        const index = p.sources.items.len;
+        const before = p.images.items.len;
+        for (s.dirs.items, 0..) |d, i| {
+            // The same directory twice, such as WayStep's data found both
+            // where it was built for and in XDG_DATA_DIRS.
+            const seen = for (s.dirs.items[0..i]) |e| {
+                if (std.mem.eql(u8, d, e)) break true;
+            } else false;
+            if (!seen) p.scanDir(app, d, 3, index);
+        }
+        if (p.images.items.len == before and folder == null) {
+            s.deinit();
+            return;
+        }
+        p.sources.append(gpa, s) catch s.deinit();
+    }
+
+    /// `path` with the home directory written as ~. The caller frees it.
+    fn abbreviate(app: *App, path: []const u8) []u8 {
+        const home = app.store.home();
+        if (home.len > 1 and std.mem.startsWith(u8, path, home) and (path.len == home.len or path[home.len] == '/'))
+            return std.mem.concat(gpa, u8, &.{ "~", path[home.len..] }) catch @constCast("");
+        return gpa.dupe(u8, path) catch @constCast("");
+    }
+
+    /// The pictures in `dir` and, `depth` levels down, its folders. A KDE
+    /// wallpaper package (a folder with contents/images) is one picture.
+    fn scanDir(p: *Page, app: *App, dir: []const u8, depth: u32, source: usize) void {
+        const io = app.store.io;
+        var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return;
+        defer d.close(io);
+        var it = d.iterate();
+        while (it.next(io) catch null) |e| {
+            if (e.name.len == 0 or e.name[0] == '.') continue;
+            const full = std.fs.path.joinZ(gpa, &.{ dir, e.name }) catch continue;
+            if (isImage(e.name)) {
+                const stem = e.name[0 .. e.name.len - std.fs.path.extension(e.name).len];
+                p.addEntry(stem, full, source);
+                continue;
+            }
+            defer gpa.free(full);
+            if (e.kind != .directory and e.kind != .sym_link) continue;
+            if (packageImage(app, full)) |img| {
+                p.addEntry(e.name, img, source);
+            } else if (depth > 0) p.scanDir(app, full, depth - 1, source);
+        }
+    }
+
+    /// Takes `path`; a picture listed already is not listed again.
+    fn addEntry(p: *Page, name: []const u8, path: [:0]u8, source: usize) void {
+        for (p.images.items) |e| if (std.mem.eql(u8, e.path, path)) {
+            gpa.free(path);
+            return;
+        };
+        const n = gpa.dupe(u8, name) catch {
+            gpa.free(path);
+            return;
+        };
+        p.images.append(gpa, .{ .name = n, .path = path, .source = source }) catch {
+            gpa.free(n);
+            gpa.free(path);
+        };
+    }
+
+    /// The image a KDE wallpaper package shows on a desktop, if `dir` is
+    /// one.
+    fn packageImage(app: *App, dir: []const u8) ?[:0]u8 {
+        const io = app.store.io;
+        const images = std.fs.path.join(gpa, &.{ dir, "contents", "images" }) catch return null;
+        defer gpa.free(images);
+        var d = std.Io.Dir.cwd().openDir(io, images, .{ .iterate = true }) catch return null;
+        defer d.close(io);
+        var best: ?[:0]u8 = null;
+        var best_score: f64 = std.math.inf(f64);
+        var it = d.iterate();
+        while (it.next(io) catch null) |e| {
+            if (!isImage(e.name)) continue;
+            const score = packageScore(e.name) orelse std.math.floatMax(f64);
+            if (best != null and score >= best_score) continue;
+            const path = std.fs.path.joinZ(gpa, &.{ images, e.name }) catch continue;
+            if (best) |b| gpa.free(b);
+            best = path;
+            best_score = score;
+        }
+        return best;
+    }
+
+    /// The pictures of the source shown.
+    fn filter(p: *Page) void {
+        p.shown.clearRetainingCapacity();
+        for (p.images.items, 0..) |e, i| {
+            if (p.source == 0 or e.source == p.source - 1) p.shown.append(gpa, i) catch {};
+        }
+        p.list.top = 0;
         p.selectListed();
     }
 
-    /// Selects the listed image the background shows, if any.
+    /// Selects the listed picture the background shows, if any.
     fn selectListed(p: *Page) void {
         p.list.selected = null;
         if (p.spec.kind != .image) return;
-        for (p.images.items, 0..) |e, i| {
-            if (std.mem.eql(u8, e.path, p.spec.image) or std.mem.eql(u8, e.name, p.spec.image)) p.list.selected = i;
+        for (p.shown.items, 0..) |i, row| {
+            const e = p.images.items[i];
+            if (std.mem.eql(u8, e.path, p.spec.image)) {
+                p.list.selected = row;
+                p.list.top = row -| 4;
+            }
         }
+    }
+
+    /// Adds `path` as a source and shows it.
+    fn addFolder(p: *Page, app: *App, path: []const u8) void {
+        const list = blk: {
+            if (app.store.read(folders_domain, folders_key)) |v| {
+                defer v.release();
+                if (v.isArray()) break :blk v.deepCopy(gpa) catch return;
+            }
+            break :blk PropList.createArray(gpa) catch return;
+        };
+        defer list.release();
+        const known = for (list.items()) |item| {
+            if (std.mem.eql(u8, item.getString() orelse "", path)) break true;
+        } else false;
+        if (!known) {
+            appendStr(list, gpa, path) catch return;
+            app.store.writePlIn(folders_domain, folders_key, list) catch {
+                p.status = "Could not save the folder.";
+                return;
+            };
+        }
+        p.scan(app);
+        for (p.sources.items, 0..) |s, i| if (s.folder) |f| if (std.mem.eql(u8, f, path)) {
+            p.source = i + 1;
+        };
+        p.filter();
+        p.status = "";
+    }
+
+    fn removeFolder(p: *Page, app: *App, path: []const u8) void {
+        const v = app.store.read(folders_domain, folders_key) orelse return;
+        defer v.release();
+        if (!v.isArray()) return;
+        const list = v.deepCopy(gpa) catch return;
+        defer list.release();
+        var i: usize = list.count();
+        while (i > 0) {
+            i -= 1;
+            if (std.mem.eql(u8, list.at(i).?.getString() orelse "", path)) list.delete(i);
+        }
+        app.store.writePlIn(folders_domain, folders_key, list) catch {
+            p.status = "Could not save the folders.";
+            return;
+        };
+        p.source = 0;
+        p.scan(app);
+    }
+
+    /// Return in the field: a folder becomes a source, a picture the
+    /// background.
+    fn submitPath(p: *Page, app: *App) void {
+        const typed = std.mem.trim(u8, p.path_field.text.items, " ");
+        if (typed.len == 0) return;
+        const full = (toolkit.gnustep_paths.expandPath(gpa, app.store.env, app.store.home(), typed) catch null) orelse gpa.dupe(u8, typed) catch return;
+        defer gpa.free(full);
+        const path = std.mem.trimEnd(u8, full, "/");
+        if (std.Io.Dir.cwd().openDir(app.store.io, path, .{})) |d| {
+            d.close(app.store.io);
+            p.addFolder(app, path);
+        } else |_| {
+            if (!toolkit.tools.common.exists(gpa, path)) {
+                p.status = "There is no picture or folder there.";
+                return;
+            }
+            if (!isImage(path)) {
+                p.status = "WayStep shows JPEG, PNG, XPM and PNM pictures.";
+                return;
+            }
+            p.setImage(app, path);
+            p.selectListed();
+        }
+        p.path_field.setText("");
     }
 
     /// The preview: the texture as WayStep draws it on a 16:10 screen.
@@ -240,7 +481,6 @@ pub const Page = struct {
         if (p.image_owned) |o| gpa.free(o);
         p.image_owned = owned;
         p.spec.image = owned;
-        p.path_field.setText(owned);
         p.spec.kind = .image;
         p.save(app);
     }
@@ -315,23 +555,26 @@ pub const Page = struct {
         }
     }
 
-    /// The pictures list, the path field and the placement.
+    /// The source menu, the pictures, the field for adding one, and the
+    /// placement.
     fn pictures(p: *Page, app: *App, r: Rect) void {
         const u = &app.ui;
-        const lr: Rect = .{ .x = r.x, .y = r.y, .w = 260, .h = r.h - 22 };
-        const res = u.list(Ui.id("bg-list", 0), lr, p.images.items.len, 20, &p.list, p, drawRow);
-        if (res.clicked) if (p.list.selected) |i| p.setImage(app, p.images.items[i].path);
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(gpa);
+        names.append(gpa, "All pictures") catch {};
+        for (p.sources.items) |s| names.append(gpa, s.name) catch {};
+        if (u.popUp(Ui.id("bg-source", 0), .{ .x = r.x, .y = r.y, .w = 260, .h = 22 }, names.items, &p.source, true)) p.filter();
+
+        const lr: Rect = .{ .x = r.x, .y = r.y + 28, .w = 260, .h = r.h - 50 };
+        const res = u.list(Ui.id("bg-list", 0), lr, p.shown.items.len, 20, &p.list, p, drawRow);
+        if (res.clicked) if (p.list.selected) |row| p.setImage(app, p.images.items[p.shown.items[row]].path);
+        if (p.shown.items.len == 0)
+            u.label(.{ .x = lr.x + 8, .y = lr.y + 8, .w = lr.w - 16, .h = 60 }, "No pictures here. Type a folder on the right to add it.", .{ .font = u.small_font, .wrap = true });
 
         const x = lr.x + lr.w + 16;
         const fw = r.x + r.w - x;
-        u.label(.{ .x = x, .y = r.y, .w = fw, .h = 14 }, "Picture file (Return to use it)", .{ .font = u.small_font });
-        if (u.textField(Ui.id("bg-path", 0), &p.path_field, .{ .x = x, .y = r.y + 16, .w = fw, .h = 22 }) == .submitted) {
-            const t = std.mem.trim(u8, p.path_field.text.items, " ");
-            if (t.len > 0) {
-                p.setImage(app, t);
-                p.selectListed();
-            }
-        }
+        u.label(.{ .x = x, .y = r.y, .w = fw, .h = 14 }, "Picture or folder to add (Return)", .{ .font = u.small_font });
+        if (u.textField(Ui.id("bg-path", 0), &p.path_field, .{ .x = x, .y = r.y + 16, .w = fw, .h = 22 }) == .submitted) p.submitPath(app);
         var pl: usize = @intFromEnum(p.spec.placement);
         u.label(.{ .x = x, .y = r.y + 50, .w = fw, .h = 14 }, "Placement", .{ .font = u.small_font });
         if (u.popUp(Ui.id("bg-place", 0), .{ .x = x, .y = r.y + 66, .w = 150, .h = 20 }, &placement_names, &pl, true)) {
@@ -348,13 +591,30 @@ pub const Page = struct {
             p.save(app);
         }
         u.label(.{ .x = x + 62, .y = r.y + 116, .w = fw - 62, .h = 34 }, "Shown around a picture that does not cover the screen. Click to change.", .{ .font = u.small_font, .wrap = true });
+
+        const folder = if (p.source > 0) p.sources.items[p.source - 1].folder else null;
+        if (u.button(Ui.id("bg-remove", 0), .{ .x = x, .y = lr.y + lr.h - 24, .w = 130, .h = 24 }, "Remove Folder", folder != null)) {
+            const f = gpa.dupe(u8, folder.?) catch return;
+            defer gpa.free(f);
+            p.removeFolder(app, f);
+        }
     }
 
     fn drawRow(p: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {
         const fh: i32 = @intCast(u.scr.normal_font.height);
-        u.text(u.scr.normal_font, r.x + 4, r.y + @divTrunc(r.h - fh, 2), wings.black, p.images.items[i].name);
+        u.text(u.scr.normal_font, r.x + 4, r.y + @divTrunc(r.h - fh, 2), wings.black, p.images.items[p.shown.items[i]].name);
     }
 };
+
+test "a wallpaper package shows its 16:9 image, the largest" {
+    const names = [_][]const u8{ "1080x1920.png", "7680x2160.png", "1920x1080.png", "5120x2880.png", "3840x2400.png" };
+    var best: usize = 0;
+    for (names, 0..) |n, i| if (packageScore(n).? < packageScore(names[best]).?) {
+        best = i;
+    };
+    try std.testing.expectEqualStrings("5120x2880.png", names[best]);
+    try std.testing.expectEqual(@as(?f64, null), packageScore("screenshot.png"));
+}
 
 test "background textures round trip" {
     const testing = std.testing;

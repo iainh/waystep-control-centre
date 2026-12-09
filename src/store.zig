@@ -25,9 +25,58 @@ pub const Store = struct {
             .gpa = gpa,
             .io = io,
             .env = env,
-            .pkgdatadir = env.get("WAYSTEP_PKGDATADIR") orelse build_options.pkgdatadir,
-            .pkgconfdir = env.get("WAYSTEP_PKGCONFDIR") orelse build_options.pkgconfdir,
+            .pkgdatadir = findDataDir(gpa, env),
+            .pkgconfdir = findConfDir(gpa, env, findDataDir(gpa, env)),
         };
+    }
+
+    /// WayStep's data directory: $WAYSTEP_PKGDATADIR, the one this was
+    /// built for when it exists, else the first $XDG_DATA_DIRS/waystep, as
+    /// when WayStep is installed and this runs from its build tree.
+    fn findDataDir(gpa: std.mem.Allocator, env: *const std.process.Environ.Map) []const u8 {
+        if (env.get("WAYSTEP_PKGDATADIR")) |d| return d;
+        if (common.exists(gpa, build_options.pkgdatadir)) return build_options.pkgdatadir;
+        var it = dataDirIterator(env);
+        while (it.next()) |d| {
+            const p = std.fs.path.join(gpa, &.{ d, "waystep" }) catch continue;
+            if (common.exists(gpa, p)) return p;
+            gpa.free(p);
+        }
+        return build_options.pkgdatadir;
+    }
+
+    /// WayStep's global defaults: $WAYSTEP_PKGCONFDIR, the one this was
+    /// built for when it exists, else PREFIX/etc/waystep beside the data
+    /// directory, else /etc/waystep (a /usr install).
+    fn findConfDir(gpa: std.mem.Allocator, env: *const std.process.Environ.Map, datadir: []const u8) []const u8 {
+        if (env.get("WAYSTEP_PKGCONFDIR")) |d| return d;
+        if (common.exists(gpa, build_options.pkgconfdir)) return build_options.pkgconfdir;
+        const suffix = "/share/waystep";
+        if (std.mem.endsWith(u8, datadir, suffix)) {
+            const p = std.mem.concat(gpa, u8, &.{ datadir[0 .. datadir.len - suffix.len], "/etc/waystep" }) catch return build_options.pkgconfdir;
+            if (common.exists(gpa, p)) return p;
+            gpa.free(p);
+        }
+        if (common.exists(gpa, "/etc/waystep")) return "/etc/waystep";
+        return build_options.pkgconfdir;
+    }
+
+    fn dataDirIterator(env: *const std.process.Environ.Map) std.mem.TokenIterator(u8, .scalar) {
+        const list = env.get("XDG_DATA_DIRS") orelse "";
+        return std.mem.tokenizeScalar(u8, if (list.len > 0) list else "/usr/local/share:/usr/share", ':');
+    }
+
+    /// `sub` of each $XDG_DATA_DIRS directory, such as /usr/share/wallpapers,
+    /// where it exists. The caller frees each.
+    pub fn systemDataDirs(s: *Store, gpa: std.mem.Allocator, sub: []const u8) std.ArrayList([]u8) {
+        var out: std.ArrayList([]u8) = .empty;
+        var it = dataDirIterator(s.env);
+        while (it.next()) |d| {
+            if (d[0] != '/') continue;
+            const p = std.fs.path.join(gpa, &.{ d, sub }) catch continue;
+            if (common.exists(gpa, p)) out.append(gpa, p) catch gpa.free(p) else gpa.free(p);
+        }
+        return out;
     }
 
     pub fn deinit(s: *Store) void {
@@ -109,7 +158,19 @@ pub const Store = struct {
 
     /// Sets a WindowMaker key to `value`, property list text.
     pub fn write(s: *Store, key: []const u8, value: []const u8) !void {
-        if (try s.withCtx(toolkit.tools.wdefaults.writeKey, .{ "WindowMaker", key, value }) != 0) return error.WriteFailed;
+        return s.writeIn("WindowMaker", key, value);
+    }
+
+    /// Sets a key of `domain` to `value`, property list text.
+    pub fn writeIn(s: *Store, domain: []const u8, key: []const u8, value: []const u8) !void {
+        if (try s.withCtx(toolkit.tools.wdefaults.writeKey, .{ domain, key, value }) != 0) return error.WriteFailed;
+    }
+
+    /// Sets a key of `domain` to a property list.
+    pub fn writePlIn(s: *Store, domain: []const u8, key: []const u8, value: *const PropList) !void {
+        const text = try value.description(s.gpa, false);
+        defer s.gpa.free(text);
+        try s.writeIn(domain, key, text);
     }
 
     /// Sets a WindowMaker key to a property list.
