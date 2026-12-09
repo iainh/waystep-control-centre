@@ -49,6 +49,9 @@ pub const App = struct {
     /// A one-second tick for pages that count down.
     timer_fd: i32,
     ticking: bool = false,
+    /// Written by worker threads (thumbnails, the file chooser) when they
+    /// have something to show.
+    wake_fd: i32,
 
     /// The area pages lay themselves out in, below the page title.
     pub fn pageArea() Rect {
@@ -151,6 +154,12 @@ pub const App = struct {
         u.changed = false;
     }
 
+    fn onWake(ctx: *anyopaque) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.background.wake(app);
+        app.win.redraw();
+    }
+
     fn onTick(ctx: *anyopaque) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         app.displays.tick(app);
@@ -229,14 +238,20 @@ fn run(init: std.process.Init, start: Section) !u8 {
     for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, wings.gray), try loadIcon(s.icon, wings.white) };
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
+    app.wake_fd = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);
     app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "WayStep Control Centre", "waystep-control-centre", width, height);
     app.displays = Displays.init(app);
     app.background = Background.init(app);
     app.appearance = Appearance.init(app);
-    app.win.run(app.timer_fd, App.onTick);
+    app.win.run(2, .{
+        .{ .fd = app.timer_fd, .ready = App.onTick },
+        .{ .fd = app.wake_fd, .ready = App.onWake },
+    });
     return 0;
 }
 
 test {
     _ = @import("pages/background.zig");
+    _ = @import("thumbs.zig");
+    _ = @import("portal.zig");
 }

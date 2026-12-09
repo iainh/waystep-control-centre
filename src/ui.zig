@@ -402,6 +402,23 @@ pub const Ui = struct {
 
     // ---- lists ----
 
+    pub const GridShape = struct { cols: usize, rows: usize, visible: usize, scrolls: bool };
+
+    /// How `grid` lays out `count` cells in `r`: room for the scroller
+    /// is made only when the rows do not fit.
+    pub fn gridShape(r: Rect, count: usize, cell_w: i32, cell_h: i32) GridShape {
+        const visible: usize = @intCast(@max(1, @divTrunc(r.h - 4, cell_h)));
+        const w = r.w - 4;
+        var cols: usize = @intCast(@max(1, @divTrunc(w, cell_w)));
+        var rows = std.math.divCeil(usize, count, cols) catch 0;
+        const scrolls = rows > visible;
+        if (scrolls) {
+            cols = @intCast(@max(1, @divTrunc(w - scroller_width - 1, cell_w)));
+            rows = std.math.divCeil(usize, count, cols) catch 0;
+        }
+        return .{ .cols = cols, .rows = rows, .visible = visible, .scrolls = scrolls };
+    }
+
     pub const ListState = struct {
         selected: ?usize = null,
         /// The first row shown.
@@ -474,6 +491,80 @@ pub const Ui = struct {
                 drawRow(ctx, ui, i, Rect{ .w = rr.w, .h = row_h }, sel);
                 ui.frame.?.cv = saved;
                 s.commit();
+            }
+        }
+        return res;
+    }
+
+    /// A grid of `count` cells of at least `cell_w` x `cell_h`, as many
+    /// to a row as fit, in a sunken frame that scrolls by rows with a
+    /// scroller on the left, as `list` does. `st.top` is the first row
+    /// shown and `st.selected` a cell. Only whole rows show; `drawCell(ctx,
+    /// ui, index, rect, selected)` paints a cell, which keeps to its rect.
+    pub fn grid(ui: *Ui, wid: Id, r: Rect, count: usize, cell_w: i32, cell_h: i32, st: *ListState, ctx: anytype, comptime drawCell: anytype) ListResult {
+        var res: ListResult = .{};
+        const g = gridShape(r, count, cell_w, cell_h);
+        const visible = g.visible;
+        const sw: i32 = if (g.scrolls) scroller_width + 1 else 0;
+        const inner: Rect = .{ .x = r.x + 2 + sw, .y = r.y + 2, .w = r.w - 4 - sw, .h = r.h - 4 };
+        const cols: i32 = @intCast(g.cols);
+        const pitch = @divTrunc(inner.w, cols);
+        const max_top = g.rows -| visible;
+        if (ui.painting) {
+            ui.fill(r, wings.gray);
+            wings.drawRelief(ui.cv(), r.x, r.y, r.w, r.h, .sunken);
+        }
+        if (g.scrolls) {
+            const sr: Rect = .{ .x = r.x + 2, .y = r.y + 2, .w = scroller_width, .h = r.h - 4 };
+            ui.scroller(wid +% 1, sr, &st.top, max_top, visible, g.rows);
+        }
+        if (ui.ev == .scroll and r.contains(ui.mx, ui.my)) {
+            const s = ui.ev.scroll;
+            st.top = if (s < 0) st.top -| @as(usize, @intCast(-s)) else @min(max_top, st.top + @as(usize, @intCast(s)));
+            ui.ev = .none;
+            ui.changed = true;
+        }
+        st.top = @min(st.top, max_top);
+        const shown: Rect = .{ .x = inner.x, .y = inner.y, .w = pitch * cols, .h = @as(i32, @intCast(visible)) * cell_h };
+        if (ui.pressOn(wid, shown)) {
+            const col: usize = @intCast(@divTrunc(ui.mx - inner.x, pitch));
+            const i = (st.top + @as(usize, @intCast(@divTrunc(ui.my - inner.y, cell_h)))) * g.cols + col;
+            if (i < count) {
+                st.selected = i;
+                res.clicked = true;
+                res.double_clicked = ui.double_click;
+            }
+        }
+        _ = ui.releaseOf(wid);
+        if (ui.focus == null and ui.ev == .key and r.contains(ui.mx, ui.my) and count > 0) {
+            // Arrow keys move the selection of the grid under the pointer.
+            const k = ui.ev.key;
+            const cur = st.selected orelse 0;
+            const next: ?usize = switch (k.sym) {
+                c.XKB_KEY_Left => cur -| 1,
+                c.XKB_KEY_Right => @min(cur + 1, count - 1),
+                c.XKB_KEY_Up => if (cur >= g.cols) cur - g.cols else cur,
+                c.XKB_KEY_Down => if (cur + g.cols < count) cur + g.cols else cur,
+                else => null,
+            };
+            if (next) |n| {
+                st.selected = n;
+                const row = n / g.cols;
+                if (row < st.top) st.top = row;
+                if (row >= st.top + visible) st.top = row + 1 - visible;
+                res.clicked = true;
+                ui.ev = .none;
+            }
+        }
+        if (ui.painting) {
+            var i = st.top * g.cols;
+            while (i < count and i < (st.top + visible) * g.cols) : (i += 1) {
+                const row: i32 = @intCast(i / g.cols - st.top);
+                const col: i32 = @intCast(i % g.cols);
+                const cr: Rect = .{ .x = inner.x + col * pitch, .y = inner.y + row * cell_h, .w = pitch, .h = cell_h };
+                const sel = st.selected == i;
+                if (sel) ui.fill(cr, wings.white);
+                drawCell(ctx, ui, i, cr, sel);
             }
         }
         return res;

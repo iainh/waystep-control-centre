@@ -180,18 +180,21 @@ pub const Window = struct {
         return @as(f32, @floatFromInt(w.scale120)) / 120;
     }
 
-    /// Runs until the window is closed. `timer_fd`, when not -1, is
-    /// polled too and `on_timer` runs when it fires.
-    pub fn run(w: *Window, timer_fd: i32, on_timer: ?*const fn (ctx: *anyopaque) void) void {
+    /// A file descriptor polled with the window's, such as a timerfd or an
+    /// eventfd: when it is readable, its 8-byte count is read and
+    /// `ready` runs with the handler's context.
+    pub const Watch = struct { fd: i32, ready: *const fn (ctx: *anyopaque) void };
+
+    /// Runs until the window is closed, polling `watches` too.
+    pub fn run(w: *Window, comptime n_watches: usize, watches: [n_watches]Watch) void {
         while (!w.closed) {
             if (w.dirty and w.configured and !w.frame_pending) w.present();
             while (c.wl_display_prepare_read(w.display) != 0) _ = c.wl_display_dispatch_pending(w.display);
             _ = c.wl_display_flush(w.display);
-            var fds = [_]c.struct_pollfd{
-                .{ .fd = c.wl_display_get_fd(w.display), .events = c.POLLIN, .revents = 0 },
-                .{ .fd = w.repeat_fd, .events = c.POLLIN, .revents = 0 },
-                .{ .fd = timer_fd, .events = c.POLLIN, .revents = 0 },
-            };
+            var fds: [2 + n_watches]c.struct_pollfd = undefined;
+            fds[0] = .{ .fd = c.wl_display_get_fd(w.display), .events = c.POLLIN, .revents = 0 };
+            fds[1] = .{ .fd = w.repeat_fd, .events = c.POLLIN, .revents = 0 };
+            for (watches, 2..) |wa, i| fds[i] = .{ .fd = wa.fd, .events = c.POLLIN, .revents = 0 };
             const n = c.poll(&fds, fds.len, -1);
             if (n < 0) {
                 c.wl_display_cancel_read(w.display);
@@ -204,11 +207,11 @@ pub const Window = struct {
             if (fds[0].revents & (c.POLLERR | c.POLLHUP) != 0) return;
             if (c.wl_display_dispatch_pending(w.display) < 0) return;
             if (fds[1].revents & c.POLLIN != 0) w.repeatFired();
-            if (fds[2].revents & c.POLLIN != 0) {
-                var expirations: u64 = 0;
-                _ = c.read(timer_fd, &expirations, 8);
-                if (on_timer) |f| f(w.handler.ctx);
-            }
+            for (watches, 2..) |wa, i| if (fds[i].revents & c.POLLIN != 0) {
+                var count: u64 = 0;
+                _ = c.read(wa.fd, &count, 8);
+                wa.ready(w.handler.ctx);
+            };
         }
     }
 

@@ -11,6 +11,9 @@
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/timerfd.h>
+#include <sys/eventfd.h>
+#include <sys/stat.h>
+#include <pthread.h>
 #include <linux/input-event-codes.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
@@ -23,6 +26,7 @@
 #include <fontconfig/fcfreetype.h>
 #include <png.h>
 #include <jpeglib.h>
+#include <dbus/dbus.h>
 #include "render/raster/codec.h"
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"

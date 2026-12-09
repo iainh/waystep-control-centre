@@ -8,6 +8,7 @@ const system_libs = [_][]const u8{
     "fontconfig",
     "libpng",
     "libjpeg",
+    "dbus-1",
 };
 
 pub fn build(b: *std.Build) void {

@@ -13,6 +13,9 @@ const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
 const App = @import("../main.zig").App;
+const thumbs_mod = @import("../thumbs.zig");
+const Thumbs = thumbs_mod.Thumbs;
+const Chooser = @import("../portal.zig").Chooser;
 
 const gpa = std.heap.c_allocator;
 
@@ -188,6 +191,10 @@ pub const Page = struct {
     /// The indexes in `images` of the pictures shown.
     shown: std.ArrayList(usize) = .empty,
     list: Ui.ListState = .{},
+    /// Scroll the grid to the selected picture when it is next laid out.
+    reveal: bool = false,
+    thumbs: *Thumbs,
+    chooser: Chooser,
     path_field: wings.TextField,
     preview: ?*raster.Image = null,
     /// The image path chosen here, which `spec.image` then points to.
@@ -198,7 +205,13 @@ pub const Page = struct {
     const preview_h = 160;
 
     pub fn init(app: *App) Page {
-        var p: Page = .{ .path_field = wings.TextField.init(app.ui.scr.normal_font, .{ .h = 22 }) };
+        const thumbs = gpa.create(Thumbs) catch @panic("out of memory");
+        thumbs.init(app.wake_fd, thumbs_mod.cacheDir(app.store.env, app.store.home()));
+        var p: Page = .{
+            .path_field = wings.TextField.init(app.ui.scr.normal_font, .{ .h = 22 }),
+            .thumbs = thumbs,
+            .chooser = .{ .wake_fd = app.wake_fd },
+        };
         p.load(app);
         p.scan(app);
         return p;
@@ -371,7 +384,7 @@ pub const Page = struct {
             const e = p.images.items[i];
             if (std.mem.eql(u8, e.path, p.spec.image)) {
                 p.list.selected = row;
-                p.list.top = row -| 4;
+                p.reveal = true;
             }
         }
     }
@@ -443,10 +456,39 @@ pub const Page = struct {
                 p.status = "WayStep shows JPEG, PNG, XPM and PNM pictures.";
                 return;
             }
-            p.setImage(app, path);
-            p.selectListed();
+            p.addPicture(app, path);
         }
         p.path_field.setText("");
+    }
+
+    /// Makes `path` the background, adding its folder as a source when
+    /// no source lists it, so it shows among the pictures.
+    fn addPicture(p: *Page, app: *App, path: []const u8) void {
+        if (!isImage(path)) {
+            p.status = "WayStep shows JPEG, PNG, XPM and PNM pictures.";
+            return;
+        }
+        const listed = for (p.images.items) |e| {
+            if (std.mem.eql(u8, e.path, path)) break true;
+        } else false;
+        if (!listed) p.addFolder(app, std.fs.path.dirname(path) orelse "/");
+        p.setImage(app, path);
+        p.selectListed();
+    }
+
+    /// A worker has finished: a thumbnail is ready (the redraw shows it)
+    /// or the file chooser has closed.
+    pub fn wake(p: *Page, app: *App) void {
+        var r = p.chooser.take() orelse return;
+        defer {
+            for (r.paths.items) |path| gpa.free(path);
+            r.paths.deinit(gpa);
+        }
+        if (r.err) |e| p.status = e;
+        for (r.paths.items) |path| switch (p.chooser.mode) {
+            .folder => p.addFolder(app, path),
+            .pictures => p.addPicture(app, path),
+        };
     }
 
     /// The preview: the texture as WayStep draws it on a 16:10 screen.
@@ -488,7 +530,7 @@ pub const Page = struct {
     pub fn pass(p: *Page, app: *App, area: Rect) void {
         const u = &app.ui;
         // The preview, in a monitor-like frame.
-        const pr: Rect = .{ .x = area.x + @divTrunc(area.w - preview_w, 2), .y = area.y, .w = preview_w, .h = preview_h };
+        const pr: Rect = .{ .x = area.x + 8, .y = area.y + 8, .w = preview_w, .h = preview_h };
         u.fill(.{ .x = pr.x - 8, .y = pr.y - 8, .w = pr.w + 16, .h = pr.h + 16 }, wings.dark_gray);
         u.relief(.{ .x = pr.x - 8, .y = pr.y - 8, .w = pr.w + 16, .h = pr.h + 16 }, .raised);
         if (p.preview) |img| u.image(img, pr) else {
@@ -497,12 +539,14 @@ pub const Page = struct {
         }
         u.relief(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, .sunken);
 
-        // The kind of background.
-        const y0 = pr.y + pr.h + 22;
+        // Beside it, the kind of background and, for a picture, how it
+        // is placed.
+        const rx = pr.x + pr.w + 32;
+        const rw = area.x + area.w - rx;
         const kinds = [_][]const u8{ "Colour", "Gradient", "Picture" };
         for (kinds, 0..) |name, i| {
             const k: Kind = @enumFromInt(i);
-            const r: Rect = .{ .x = area.x + @as(i32, @intCast(i)) * 120, .y = y0, .w = 110, .h = 20 };
+            const r: Rect = .{ .x = rx, .y = area.y + @as(i32, @intCast(i)) * 24, .w = 110, .h = 20 };
             if (u.radio(Ui.id("bg-kind", i), r, name, !p.foreign and p.spec.kind == k)) {
                 p.spec.kind = k;
                 p.well = 0;
@@ -514,14 +558,16 @@ pub const Page = struct {
                 } else p.save(app);
             }
         }
+        if (p.spec.kind == .image) p.placement(app, .{ .x = rx, .y = area.y + 80, .w = rw, .h = 84 });
 
-        const body: Rect = .{ .x = area.x, .y = y0 + 32, .w = area.w, .h = area.y + area.h - y0 - 32 };
+        const y0 = pr.y + pr.h + 20;
+        const body: Rect = .{ .x = area.x, .y = y0, .w = area.w, .h = area.y + area.h - y0 - 18 };
         switch (p.spec.kind) {
             .solid, .gradient => p.colours(app, body),
             .image => p.pictures(app, body),
         }
-        if (p.foreign) u.label(.{ .x = area.x, .y = area.y + area.h - 16, .w = area.w, .h = 16 }, "The current background was set another way; choose one here to replace it.", .{ .font = u.small_font });
-        if (p.status.len > 0) u.label(.{ .x = area.x, .y = area.y + area.h - 16, .w = area.w, .h = 16 }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+        if (p.foreign) u.label(.{ .x = area.x, .y = area.y + area.h - 14, .w = area.w, .h = 14 }, "The current background was set another way; choose one here to replace it.", .{ .font = u.small_font });
+        if (p.status.len > 0) u.label(.{ .x = area.x, .y = area.y + area.h - 14, .w = area.w, .h = 14 }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
     }
 
     /// The colour wells and the palette.
@@ -555,34 +601,18 @@ pub const Page = struct {
         }
     }
 
-    /// The source menu, the pictures, the field for adding one, and the
-    /// placement.
-    fn pictures(p: *Page, app: *App, r: Rect) void {
+    /// The placement and the fill colour around a picture.
+    fn placement(p: *Page, app: *App, r: Rect) void {
         const u = &app.ui;
-        var names: std.ArrayList([]const u8) = .empty;
-        defer names.deinit(gpa);
-        names.append(gpa, "All pictures") catch {};
-        for (p.sources.items) |s| names.append(gpa, s.name) catch {};
-        if (u.popUp(Ui.id("bg-source", 0), .{ .x = r.x, .y = r.y, .w = 260, .h = 22 }, names.items, &p.source, true)) p.filter();
-
-        const lr: Rect = .{ .x = r.x, .y = r.y + 28, .w = 260, .h = r.h - 50 };
-        const res = u.list(Ui.id("bg-list", 0), lr, p.shown.items.len, 20, &p.list, p, drawRow);
-        if (res.clicked) if (p.list.selected) |row| p.setImage(app, p.images.items[p.shown.items[row]].path);
-        if (p.shown.items.len == 0)
-            u.label(.{ .x = lr.x + 8, .y = lr.y + 8, .w = lr.w - 16, .h = 60 }, "No pictures here. Type a folder on the right to add it.", .{ .font = u.small_font, .wrap = true });
-
-        const x = lr.x + lr.w + 16;
-        const fw = r.x + r.w - x;
-        u.label(.{ .x = x, .y = r.y, .w = fw, .h = 14 }, "Picture or folder to add (Return)", .{ .font = u.small_font });
-        if (u.textField(Ui.id("bg-path", 0), &p.path_field, .{ .x = x, .y = r.y + 16, .w = fw, .h = 22 }) == .submitted) p.submitPath(app);
         var pl: usize = @intFromEnum(p.spec.placement);
-        u.label(.{ .x = x, .y = r.y + 50, .w = fw, .h = 14 }, "Placement", .{ .font = u.small_font });
-        if (u.popUp(Ui.id("bg-place", 0), .{ .x = x, .y = r.y + 66, .w = 150, .h = 20 }, &placement_names, &pl, true)) {
+        u.label(.{ .x = r.x, .y = r.y, .w = 140, .h = 14 }, "Placement", .{ .font = u.small_font });
+        if (u.popUp(Ui.id("bg-place", 0), .{ .x = r.x, .y = r.y + 16, .w = 140, .h = 20 }, &placement_names, &pl, true)) {
             p.spec.placement = @enumFromInt(pl);
             p.save(app);
         }
-        u.label(.{ .x = x, .y = r.y + 98, .w = 110, .h = 14 }, "Fill colour", .{ .font = u.small_font });
-        if (u.colorWell(Ui.id("bg-imgwell", 0), .{ .x = x, .y = r.y + 114, .w = 54, .h = 36 }, p.spec.colors[0], false)) {
+        const wx = r.x + 156;
+        u.label(.{ .x = wx, .y = r.y, .w = 100, .h = 14 }, "Fill colour", .{ .font = u.small_font });
+        if (u.colorWell(Ui.id("bg-imgwell", 0), .{ .x = wx, .y = r.y + 16, .w = 54, .h = 36 }, p.spec.colors[0], false)) {
             // Cycle through the palette.
             const cur = for (palette, 0..) |col, i| {
                 if (std.meta.eql(col, p.spec.colors[0])) break i;
@@ -590,21 +620,87 @@ pub const Page = struct {
             p.spec.colors[0] = palette[(cur + 1) % palette.len];
             p.save(app);
         }
-        u.label(.{ .x = x + 62, .y = r.y + 116, .w = fw - 62, .h = 34 }, "Shown around a picture that does not cover the screen. Click to change.", .{ .font = u.small_font, .wrap = true });
+        u.label(.{ .x = r.x, .y = r.y + 58, .w = r.w, .h = 28 }, "The fill colour shows around a picture that does not cover the screen. Click it to change it.", .{ .font = u.small_font, .wrap = true });
+    }
 
+    const cell_w = 124;
+    const cell_h = 89;
+    const thumb_w = thumbs_mod.width / 2;
+    const thumb_h = thumbs_mod.height / 2;
+
+    /// The source menu, the buttons that add and remove sources, the
+    /// pictures as thumbnails, and a field to type a path in.
+    fn pictures(p: *Page, app: *App, r: Rect) void {
+        const u = &app.ui;
+        var names: std.ArrayList([]const u8) = .empty;
+        defer names.deinit(gpa);
+        names.append(gpa, "All pictures") catch {};
+        for (p.sources.items) |s| names.append(gpa, s.name) catch {};
+        if (u.popUp(Ui.id("bg-source", 0), .{ .x = r.x, .y = r.y, .w = 196, .h = 22 }, names.items, &p.source, true)) p.filter();
+
+        const bw = 112;
+        const bx = r.x + r.w - 3 * bw - 12;
+        const idle = !p.chooser.busy;
+        if (u.button(Ui.id("bg-add-folder", 0), .{ .x = bx, .y = r.y, .w = bw, .h = 22 }, "Add Folder...", idle)) {
+            p.status = "";
+            _ = p.chooser.open(.folder);
+        }
+        if (u.button(Ui.id("bg-add-picture", 0), .{ .x = bx + bw + 6, .y = r.y, .w = bw, .h = 22 }, "Add Picture...", idle)) {
+            p.status = "";
+            _ = p.chooser.open(.pictures);
+        }
         const folder = if (p.source > 0) p.sources.items[p.source - 1].folder else null;
-        if (u.button(Ui.id("bg-remove", 0), .{ .x = x, .y = lr.y + lr.h - 24, .w = 130, .h = 24 }, "Remove Folder", folder != null)) {
+        if (u.button(Ui.id("bg-remove", 0), .{ .x = bx + 2 * (bw + 6), .y = r.y, .w = bw, .h = 22 }, "Remove Folder", folder != null)) {
             const f = gpa.dupe(u8, folder.?) catch return;
             defer gpa.free(f);
             p.removeFolder(app, f);
         }
+
+        const gr: Rect = .{ .x = r.x, .y = r.y + 30, .w = r.w, .h = r.h - 60 };
+        if (p.reveal) {
+            p.reveal = false;
+            const g = Ui.gridShape(gr, p.shown.items.len, cell_w, cell_h);
+            if (p.list.selected) |sel| {
+                const row = sel / g.cols;
+                if (row < p.list.top or row >= p.list.top + g.visible) p.list.top = row;
+            }
+        }
+        const res = u.grid(Ui.id("bg-grid", 0), gr, p.shown.items.len, cell_w, cell_h, &p.list, p, drawCell);
+        if (res.clicked) if (p.list.selected) |i| p.setImage(app, p.images.items[p.shown.items[i]].path);
+        if (p.shown.items.len == 0)
+            u.label(.{ .x = gr.x + 12, .y = gr.y + 12, .w = gr.w - 24, .h = 32 }, "No pictures here. Add a folder or a picture with the buttons above.", .{ .font = u.small_font, .wrap = true });
+
+        const fy = r.y + r.h - 24;
+        u.label(.{ .x = r.x, .y = fy + 4, .w = 150, .h = 14 }, "Or type a path (Return):", .{ .font = u.small_font });
+        if (u.textField(Ui.id("bg-path", 0), &p.path_field, .{ .x = r.x + 150, .y = fy, .w = r.w - 150, .h = 22 }) == .submitted) p.submitPath(app);
     }
 
-    fn drawRow(p: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {
-        const fh: i32 = @intCast(u.scr.normal_font.height);
-        u.text(u.scr.normal_font, r.x + 4, r.y + @divTrunc(r.h - fh, 2), wings.black, p.images.items[p.shown.items[i]].name);
+    /// A picture's thumbnail, or a placeholder until it is made, with its
+    /// name below.
+    fn drawCell(p: *Page, u: *Ui, i: usize, r: Rect, selected: bool) void {
+        const e = p.images.items[p.shown.items[i]];
+        const tr: Rect = .{ .x = r.x + @divTrunc(r.w - thumb_w, 2), .y = r.y + 4, .w = thumb_w, .h = thumb_h };
+        if (p.thumbs.get(e.path)) |img| u.image(img, tr) else u.fill(tr, if (p.thumbs.failed(e.path)) wings.black else wings.dark_gray);
+        u.relief(.{ .x = tr.x - 1, .y = tr.y - 1, .w = tr.w + 2, .h = tr.h + 2 }, .sunken);
+        var buf: [256]u8 = undefined;
+        const name = fit(u.small_font, e.name, r.w - 8, &buf);
+        u.label(.{ .x = r.x + 4, .y = tr.y + tr.h + 3, .w = r.w - 8, .h = 12 }, name, .{ .font = u.small_font, .alignment = .center, .back = if (selected) wings.white else wings.gray });
     }
 };
+
+/// `s`, or as much of it as fits in `w` followed by an ellipsis.
+fn fit(f: *toolkit.font.WMFont, s: []const u8, w: i32, buf: *[256]u8) []const u8 {
+    if (wings.textWidth(f, s) <= w) return s;
+    var n = @min(s.len, buf.len - 3);
+    while (n > 0) : (n -= 1) {
+        // Cut only between UTF-8 characters.
+        if (n < s.len and s[n] & 0xc0 == 0x80) continue;
+        @memcpy(buf[0..n], s[0..n]);
+        @memcpy(buf[n..][0..3], "\u{2026}");
+        if (wings.textWidth(f, buf[0 .. n + 3]) <= w) return buf[0 .. n + 3];
+    }
+    return "";
+}
 
 test "a wallpaper package shows its 16:9 image, the largest" {
     const names = [_][]const u8{ "1080x1920.png", "7680x2160.png", "1920x1080.png", "5120x2880.png", "3840x2400.png" };
