@@ -22,15 +22,17 @@ const Fonts = @import("pages/fonts.zig").Page;
 const Apps = @import("pages/apps.zig").Page;
 const Keyboard = @import("pages/keyboard.zig").Page;
 const Mouse = @import("pages/mouse.zig").Page;
+const NotificationsPage = @import("pages/notifications.zig").Page;
+const Lock = @import("pages/lock.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
 pub const width = 760;
 pub const height = 520;
 const sidebar_w = 168;
-const row_h = 64;
+const row_h = 52;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, notifications, lock, apps };
 
 /// `short` names a section in the sidebar when its title is too wide.
 const sections = [_]struct { section: Section, title: []const u8, icon: []const u8, short: ?[]const u8 = null }{
@@ -40,6 +42,8 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
     .{ .section = .fonts, .title = "Fonts", .icon = @embedFile("icons/fonts.xpm") },
     .{ .section = .keyboard, .title = "Keyboard", .icon = @embedFile("icons/keyboard.xpm") },
     .{ .section = .mouse, .title = "Mouse & Touchpad", .icon = @embedFile("icons/mouse.xpm"), .short = "Mouse" },
+    .{ .section = .notifications, .title = "Notifications", .icon = @embedFile("icons/notifications.xpm") },
+    .{ .section = .lock, .title = "Screen Lock", .icon = @embedFile("icons/lock.xpm") },
     .{ .section = .apps, .title = "Default Apps", .icon = @embedFile("icons/apps.xpm") },
 };
 
@@ -59,6 +63,8 @@ pub const App = struct {
     apps: Apps,
     keyboard: Keyboard,
     mouse: Mouse,
+    notifications: NotificationsPage,
+    lock: Lock,
     /// A one-second tick for pages that count down.
     timer_fd: i32,
     ticking: bool = false,
@@ -108,7 +114,7 @@ pub const App = struct {
                 u.fill(r, wings.white);
                 u.relief(r, .sunken);
             }
-            u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + 8, .w = 48, .h = 48 });
+            u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + @divTrunc(row_h - 48, 2), .w = 48, .h = 48 });
             const fh: i32 = @intCast(u.scr.bold_font.height);
             u.text(u.scr.bold_font, r.x + 64, r.y + @divTrunc(row_h - fh, 2), wings.black, s.short orelse s.title);
         }
@@ -123,6 +129,8 @@ pub const App = struct {
             .fonts => app.fonts.pass(app, area),
             .keyboard => app.keyboard.pass(app, area),
             .mouse => app.mouse.pass(app, area),
+            .notifications => app.notifications.pass(app, area),
+            .lock => app.lock.pass(app, area),
             .apps => app.apps.pass(app, area),
         }
     }
@@ -216,10 +224,11 @@ fn fontConfig(store: *Store) wings.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|notifications|lock|apps]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
-        \\mouse and touchpad, and default applications.
+        \\mouse and touchpad, notifications, screen lock and default
+        \\applications.
         \\
     , .{});
     return 1;
@@ -265,6 +274,8 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.apps = Apps.init(app);
     app.keyboard = Keyboard.init(app);
     app.mouse = Mouse.init(app);
+    app.notifications = NotificationsPage.init(app);
+    app.lock = Lock.init(app);
     app.win.run(2, .{
         .{ .fd = app.timer_fd, .ready = App.onTick },
         .{ .fd = app.wake_fd, .ready = App.onWake },
