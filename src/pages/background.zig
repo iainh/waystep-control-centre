@@ -16,6 +16,7 @@ const App = @import("../main.zig").App;
 const thumbs_mod = @import("../thumbs.zig");
 const Thumbs = thumbs_mod.Thumbs;
 const Chooser = @import("../portal.zig").Chooser;
+const Renderer = @import("../preview.zig").Renderer;
 
 const gpa = std.heap.c_allocator;
 
@@ -197,6 +198,9 @@ pub const Page = struct {
     chooser: Chooser,
     path_field: wings.TextField,
     preview: ?*raster.Image = null,
+    /// Renders the preview off the main thread; the old one shows
+    /// until the new one is ready.
+    renderer: *Renderer,
     /// The image path chosen here, which `spec.image` then points to.
     image_owned: ?[]u8 = null,
     status: []const u8 = "",
@@ -207,9 +211,12 @@ pub const Page = struct {
     pub fn init(app: *App) Page {
         const thumbs = gpa.create(Thumbs) catch @panic("out of memory");
         thumbs.init(app.wake_fd, thumbs_mod.cacheDir(app.store.env, app.store.home()));
+        const renderer = gpa.create(Renderer) catch @panic("out of memory");
+        renderer.init(app.wake_fd);
         var p: Page = .{
             .path_field = wings.TextField.init(app.ui.scr.normal_font, .{ .h = 22 }),
             .thumbs = thumbs,
+            .renderer = renderer,
             .chooser = .{ .wake_fd = app.wake_fd },
         };
         p.load(app);
@@ -479,6 +486,10 @@ pub const Page = struct {
     /// A worker has finished: a thumbnail is ready (the redraw shows it)
     /// or the file chooser has closed.
     pub fn wake(p: *Page, app: *App) void {
+        if (p.renderer.take()) |done| {
+            if (p.preview) |img| img.release();
+            p.preview = done.image;
+        }
         var r = p.chooser.take() orelse return;
         defer {
             for (r.paths.items) |path| gpa.free(path);
@@ -491,17 +502,18 @@ pub const Page = struct {
         };
     }
 
-    /// The preview: the texture as WayStep draws it on a 16:10 screen.
+    /// The preview: the texture as WayStep draws it on a 16:10 screen,
+    /// rendered on the renderer's thread.
     fn render(p: *Page, app: *App) void {
-        if (p.preview) |img| img.release();
-        p.preview = null;
         const tex = if (p.foreign) (p.current orelse return).retain() else p.spec.texture(gpa) catch return;
         defer tex.release();
+        const paths = app.store.pixmapPath() catch gpa.dupe(u8, "") catch return;
+        defer gpa.free(paths);
         // Twice the size shown, so it stays sharp at scale 2.
-        const w = preview_w * 2;
-        const h = preview_h * 2;
-        const head = [_]toolkit.wsback.Rect{.{ .x = 0, .y = 0, .width = w, .height = h }};
-        p.preview = toolkit.wsback.render(gpa, tex, .{ .width = w, .height = h, .heads = &head, .smooth = true, .loader = app.store.imageLoader() });
+        if (!p.renderer.request(tex, paths, app.store.env, app.store.home(), preview_w * 2, preview_h * 2)) {
+            if (p.preview) |img| img.release();
+            p.preview = null;
+        }
     }
 
     /// Writes the background, as waystep-setbg does.
@@ -533,7 +545,7 @@ pub const Page = struct {
         const pr: Rect = .{ .x = area.x + 8, .y = area.y + 8, .w = preview_w, .h = preview_h };
         u.fill(.{ .x = pr.x - 8, .y = pr.y - 8, .w = pr.w + 16, .h = pr.h + 16 }, wings.dark_gray);
         u.relief(.{ .x = pr.x - 8, .y = pr.y - 8, .w = pr.w + 16, .h = pr.h + 16 }, .raised);
-        if (p.preview) |img| u.image(img, pr) else {
+        if (p.preview) |img| u.image(img, pr) else if (p.renderer.busy()) u.fill(pr, wings.black) else {
             u.fill(pr, wings.black);
             u.label(.{ .x = pr.x, .y = pr.y + @divTrunc(pr.h, 2) - 8, .w = pr.w, .h = 16 }, "Cannot show this background", .{ .alignment = .center, .color = wings.white, .back = wings.black });
         }

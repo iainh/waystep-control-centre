@@ -254,4 +254,5 @@ test {
     _ = @import("pages/background.zig");
     _ = @import("thumbs.zig");
     _ = @import("portal.zig");
+    _ = @import("preview.zig");
 }
