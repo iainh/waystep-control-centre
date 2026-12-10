@@ -18,6 +18,7 @@ const Store = @import("store.zig").Store;
 const Displays = @import("pages/displays.zig").Page;
 const Background = @import("pages/background.zig").Page;
 const Appearance = @import("pages/appearance.zig").Page;
+const Fonts = @import("pages/fonts.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
@@ -26,12 +27,13 @@ pub const height = 520;
 const sidebar_w = 168;
 const row_h = 64;
 
-const Section = enum { displays, background, appearance };
+const Section = enum { displays, background, appearance, fonts };
 
 const sections = [_]struct { section: Section, title: []const u8, icon: []const u8 }{
     .{ .section = .displays, .title = "Displays", .icon = @embedFile("icons/displays.xpm") },
     .{ .section = .background, .title = "Background", .icon = @embedFile("icons/background.xpm") },
     .{ .section = .appearance, .title = "Appearance", .icon = @embedFile("icons/appearance.xpm") },
+    .{ .section = .fonts, .title = "Fonts", .icon = @embedFile("icons/fonts.xpm") },
 };
 
 pub const App = struct {
@@ -46,6 +48,7 @@ pub const App = struct {
     displays: Displays,
     background: Background,
     appearance: Appearance,
+    fonts: Fonts,
     /// A one-second tick for pages that count down.
     timer_fd: i32,
     ticking: bool = false,
@@ -107,6 +110,7 @@ pub const App = struct {
             .displays => app.displays.pass(app, area),
             .background => app.background.pass(app, area),
             .appearance => app.appearance.pass(app, area),
+            .fonts => app.fonts.pass(app, area),
         }
     }
 
@@ -199,7 +203,7 @@ fn fontConfig(store: *Store) wings.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts]
         \\
         \\Changes WayStep's displays, background and theme.
         \\
@@ -243,6 +247,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.displays = Displays.init(app);
     app.background = Background.init(app);
     app.appearance = Appearance.init(app);
+    app.fonts = Fonts.init(app);
     app.win.run(2, .{
         .{ .fd = app.timer_fd, .ready = App.onTick },
         .{ .fd = app.wake_fd, .ready = App.onWake },
@@ -252,6 +257,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
 
 test {
     _ = @import("pages/background.zig");
+    _ = @import("pages/fonts.zig");
     _ = @import("thumbs.zig");
     _ = @import("portal.zig");
     _ = @import("preview.zig");
