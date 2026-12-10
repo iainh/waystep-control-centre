@@ -294,7 +294,6 @@ test {
     _ = @import("pages/apps.zig");
     _ = @import("pages/keyboard.zig");
     _ = @import("thumbs.zig");
-    _ = @import("sound.zig");
     _ = @import("portal.zig");
     _ = @import("preview.zig");
 }

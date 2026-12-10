@@ -12,7 +12,7 @@ const ui_mod = @import("../ui.zig");
 const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
 const App = @import("../main.zig").App;
-const sound = @import("../sound.zig");
+const sound = toolkit.sound;
 
 const gpa = std.heap.c_allocator;
 const max_devices = 32;
