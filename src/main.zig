@@ -308,6 +308,7 @@ test {
     _ = @import("pages/fonts.zig");
     _ = @import("pages/apps.zig");
     _ = @import("pages/keyboard.zig");
+    _ = @import("bluez.zig");
     _ = @import("thumbs.zig");
     _ = @import("portal.zig");
     _ = @import("preview.zig");

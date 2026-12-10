@@ -52,6 +52,10 @@ pub const Device = struct {
     trusted: bool = false,
     connected: bool = false,
     battery: ?u8 = null,
+    /// The signal strength while searching, in dBm.
+    rssi: ?i16 = null,
+    /// The Bluetooth SIG company ID of the first manufacturer data.
+    company: ?u16 = null,
     /// A call on it has not answered yet.
     busy: ?Op = null,
 
@@ -477,7 +481,19 @@ pub const Bluez = struct {
             if (eql(u8, iface, "org.bluez.Adapter1")) {
                 if (b.adapterIndex(path)) |i| applyAdapter(&b.adapters.items[i], &it);
             } else if (eql(u8, iface, "org.bluez.Device1")) {
-                if (b.deviceIndex(path)) |i| applyDevice(&b.devices.items[i], &it);
+                if (b.deviceIndex(path)) |i| {
+                    const d = &b.devices.items[i];
+                    applyDevice(d, &it);
+                    // BlueZ drops the signal strength when the search ends.
+                    _ = c.dbus_message_iter_next(&it);
+                    if (c.dbus_message_iter_get_arg_type(&it) == c.DBUS_TYPE_ARRAY) {
+                        var arr: c.DBusMessageIter = undefined;
+                        c.dbus_message_iter_recurse(&it, &arr);
+                        while (c.dbus_message_iter_get_arg_type(&arr) == c.DBUS_TYPE_STRING) : (_ = c.dbus_message_iter_next(&arr)) {
+                            if (eql(u8, string(&arr), "RSSI")) d.rssi = null;
+                        }
+                    }
+                }
             } else if (eql(u8, iface, "org.bluez.Battery1")) {
                 if (b.deviceIndex(path)) |i| applyBattery(&b.devices.items[i], &it);
             }
@@ -681,6 +697,16 @@ fn applyDevice(d: *Device, it: *c.DBusMessageIter) void {
             d.trusted = boolean(&v, d.trusted);
         } else if (eql(u8, key, "Connected")) {
             d.connected = boolean(&v, d.connected);
+        } else if (eql(u8, key, "RSSI")) {
+            d.rssi = basic(i16, &v, c.DBUS_TYPE_INT16) orelse d.rssi;
+        } else if (eql(u8, key, "ManufacturerData") and c.dbus_message_iter_get_arg_type(&v) == c.DBUS_TYPE_ARRAY) {
+            var arr: c.DBusMessageIter = undefined;
+            c.dbus_message_iter_recurse(&v, &arr);
+            if (c.dbus_message_iter_get_arg_type(&arr) == c.DBUS_TYPE_DICT_ENTRY) {
+                var e: c.DBusMessageIter = undefined;
+                c.dbus_message_iter_recurse(&arr, &e);
+                d.company = basic(u16, &e, c.DBUS_TYPE_UINT16) orelse d.company;
+            }
         }
     }
 }
@@ -692,6 +718,74 @@ fn applyBattery(d: *Device, it: *c.DBusMessageIter) void {
     while (p.next(&key, &v)) {
         if (eql(u8, key, "Percentage")) d.battery = basic(u8, &v, c.DBUS_TYPE_BYTE) orelse d.battery;
     }
+}
+
+// ---- what a device is ----
+
+/// What BlueZ's icon name for a device (from its class or appearance)
+/// says it is, as GNOME's Bluetooth panel names the types.
+pub fn typeName(icon: []const u8) ?[]const u8 {
+    const names = [_][2][]const u8{
+        .{ "audio-headphones", "Headphones" },  .{ "audio-headset", "Headset" },
+        .{ "audio-card", "Audio device" },      .{ "audio-speakers", "Speaker" },
+        .{ "input-mouse", "Mouse" },            .{ "input-keyboard", "Keyboard" },
+        .{ "input-gaming", "Game controller" }, .{ "input-tablet", "Tablet" },
+        .{ "phone", "Phone" },                  .{ "computer", "Computer" },
+        .{ "camera-photo", "Camera" },          .{ "camera-video", "Video camera" },
+        .{ "video-display", "Display" },        .{ "multimedia-player", "Media player" },
+        .{ "printer", "Printer" },              .{ "scanner", "Scanner" },
+        .{ "network-wireless", "Network" },
+    };
+    for (names) |n| if (eql(u8, n[0], icon)) return n[1];
+    return null;
+}
+
+/// The maker with Bluetooth SIG company ID `id`, from BlueZ's own table
+/// in libbluetooth when it is installed, shortened: "Logitech" for
+/// "Logitech International SA".
+pub fn maker(id: u16) ?[]const u8 {
+    const Lookup = *const fn (c_int) callconv(.c) ?[*:0]const u8;
+    const S = struct {
+        var tried = false;
+        var lookup: ?Lookup = null;
+    };
+    if (!S.tried) {
+        S.tried = true;
+        if (std.DynLib.open("libbluetooth.so.3")) |lib| {
+            var l = lib;
+            S.lookup = l.lookup(Lookup, "bt_compidtostr");
+        } else |_| {}
+    }
+    const f = S.lookup orelse return null;
+    const name = std.mem.span(f(id) orelse return null);
+    if (eql(u8, name, "not assigned") or eql(u8, name, "internal use")) return null;
+    return shortCompany(name);
+}
+
+/// A company's name without its legal form: up to the first comma, less
+/// words such as "Inc." and "Corporation" at its end.
+pub fn shortCompany(name: []const u8) []const u8 {
+    const forms = [_][]const u8{ "Inc.", "Inc", "Corporation", "Corp.", "Co.", "Ltd.", "Ltd", "Limited", "LLC", "SA", "S.A.", "AG", "GmbH", "AB", "A/S", "Oy", "B.V.", "N.V.", "International", "Group", "Holdings" };
+    var s = name[0 .. std.mem.indexOf(u8, name, ", ") orelse name.len];
+    while (std.mem.lastIndexOfScalar(u8, s, ' ')) |sp| {
+        const last = s[sp + 1 ..];
+        for (forms) |f| {
+            if (eql(u8, last, f)) break;
+        } else break;
+        s = std.mem.trimEnd(u8, s[0..sp], " ,");
+    }
+    return s;
+}
+
+test "company names lose their legal form" {
+    const t = std.testing;
+    try t.expectEqualStrings("Apple", shortCompany("Apple, Inc."));
+    try t.expectEqualStrings("Logitech", shortCompany("Logitech International SA"));
+    try t.expectEqualStrings("iRobot", shortCompany("iRobot Corporation"));
+    try t.expectEqualStrings("Google", shortCompany("Google"));
+    // A one-word name stays, even when it looks like a legal form.
+    try t.expectEqualStrings("Group", shortCompany("Group"));
+    try t.expectEqualStrings("Bose", shortCompany("Bose Corporation"));
 }
 
 fn string(it: *c.DBusMessageIter) []const u8 {
