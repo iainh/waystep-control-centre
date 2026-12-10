@@ -9,6 +9,7 @@ const system_libs = [_][]const u8{
     "libpng",
     "libjpeg",
     "dbus-1",
+    "libpulse",
 };
 
 pub fn build(b: *std.Build) void {

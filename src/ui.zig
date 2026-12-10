@@ -715,3 +715,17 @@ pub const Ui = struct {
         return ui.releaseOf(wid);
     }
 };
+
+/// `s`, or as much of it as fits in `w` followed by an ellipsis.
+pub fn fit(f: *font.WMFont, s: []const u8, w: i32, buf: *[256]u8) []const u8 {
+    if (wings.textWidth(f, s) <= w) return s;
+    var n = @min(s.len, buf.len - 3);
+    while (n > 0) : (n -= 1) {
+        // Cut only between UTF-8 characters.
+        if (n < s.len and s[n] & 0xc0 == 0x80) continue;
+        @memcpy(buf[0..n], s[0..n]);
+        @memcpy(buf[n..][0..3], "\u{2026}");
+        if (wings.textWidth(f, buf[0 .. n + 3]) <= w) return buf[0 .. n + 3];
+    }
+    return "";
+}

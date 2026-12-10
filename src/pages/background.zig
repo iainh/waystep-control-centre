@@ -695,24 +695,10 @@ pub const Page = struct {
         if (p.thumbs.get(e.path)) |img| u.image(img, tr) else u.fill(tr, if (p.thumbs.failed(e.path)) wings.black else wings.dark_gray);
         u.relief(.{ .x = tr.x - 1, .y = tr.y - 1, .w = tr.w + 2, .h = tr.h + 2 }, .sunken);
         var buf: [256]u8 = undefined;
-        const name = fit(u.small_font, e.name, r.w - 8, &buf);
+        const name = ui_mod.fit(u.small_font, e.name, r.w - 8, &buf);
         u.label(.{ .x = r.x + 4, .y = tr.y + tr.h + 3, .w = r.w - 8, .h = 12 }, name, .{ .font = u.small_font, .alignment = .center, .back = if (selected) wings.white else wings.gray });
     }
 };
-
-/// `s`, or as much of it as fits in `w` followed by an ellipsis.
-fn fit(f: *toolkit.font.WMFont, s: []const u8, w: i32, buf: *[256]u8) []const u8 {
-    if (wings.textWidth(f, s) <= w) return s;
-    var n = @min(s.len, buf.len - 3);
-    while (n > 0) : (n -= 1) {
-        // Cut only between UTF-8 characters.
-        if (n < s.len and s[n] & 0xc0 == 0x80) continue;
-        @memcpy(buf[0..n], s[0..n]);
-        @memcpy(buf[n..][0..3], "\u{2026}");
-        if (wings.textWidth(f, buf[0 .. n + 3]) <= w) return buf[0 .. n + 3];
-    }
-    return "";
-}
 
 test "a wallpaper package shows its 16:9 image, the largest" {
     const names = [_][]const u8{ "1080x1920.png", "7680x2160.png", "1920x1080.png", "5120x2880.png", "3840x2400.png" };

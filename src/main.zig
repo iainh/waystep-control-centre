@@ -24,15 +24,16 @@ const Keyboard = @import("pages/keyboard.zig").Page;
 const Mouse = @import("pages/mouse.zig").Page;
 const NotificationsPage = @import("pages/notifications.zig").Page;
 const Lock = @import("pages/lock.zig").Page;
+const Sound = @import("pages/sound.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
 pub const width = 760;
-pub const height = 520;
+pub const height = 584;
 const sidebar_w = 168;
 const row_h = 52;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, notifications, lock, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, sound, notifications, lock, apps };
 
 /// `short` names a section in the sidebar when its title is too wide.
 const sections = [_]struct { section: Section, title: []const u8, icon: []const u8, short: ?[]const u8 = null }{
@@ -42,6 +43,7 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
     .{ .section = .fonts, .title = "Fonts", .icon = @embedFile("icons/fonts.xpm") },
     .{ .section = .keyboard, .title = "Keyboard", .icon = @embedFile("icons/keyboard.xpm") },
     .{ .section = .mouse, .title = "Mouse & Touchpad", .icon = @embedFile("icons/mouse.xpm"), .short = "Mouse" },
+    .{ .section = .sound, .title = "Sound", .icon = @embedFile("icons/sound.xpm") },
     .{ .section = .notifications, .title = "Notifications", .icon = @embedFile("icons/notifications.xpm") },
     .{ .section = .lock, .title = "Screen Lock", .icon = @embedFile("icons/lock.xpm") },
     .{ .section = .apps, .title = "Default Apps", .icon = @embedFile("icons/apps.xpm") },
@@ -63,13 +65,14 @@ pub const App = struct {
     apps: Apps,
     keyboard: Keyboard,
     mouse: Mouse,
+    sound: Sound,
     notifications: NotificationsPage,
     lock: Lock,
     /// A one-second tick for pages that count down.
     timer_fd: i32,
     ticking: bool = false,
-    /// Written by worker threads (thumbnails, the file chooser) when they
-    /// have something to show.
+    /// Written by worker threads (thumbnails, the file chooser, the sound
+    /// server) when they have something to show.
     wake_fd: i32,
 
     /// The area pages lay themselves out in, below the page title.
@@ -129,6 +132,7 @@ pub const App = struct {
             .fonts => app.fonts.pass(app, area),
             .keyboard => app.keyboard.pass(app, area),
             .mouse => app.mouse.pass(app, area),
+            .sound => app.sound.pass(app, area),
             .notifications => app.notifications.pass(app, area),
             .lock => app.lock.pass(app, area),
             .apps => app.apps.pass(app, area),
@@ -224,11 +228,11 @@ fn fontConfig(store: *Store) wings.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|notifications|lock|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|sound|notifications|lock|apps]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
-        \\mouse and touchpad, notifications, screen lock and default
-        \\applications.
+        \\mouse and touchpad, sound, notifications, screen lock and
+        \\default applications.
         \\
     , .{});
     return 1;
@@ -274,6 +278,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.apps = Apps.init(app);
     app.keyboard = Keyboard.init(app);
     app.mouse = Mouse.init(app);
+    app.sound = Sound.init(app);
     app.notifications = NotificationsPage.init(app);
     app.lock = Lock.init(app);
     app.win.run(2, .{
@@ -289,6 +294,7 @@ test {
     _ = @import("pages/apps.zig");
     _ = @import("pages/keyboard.zig");
     _ = @import("thumbs.zig");
+    _ = @import("sound.zig");
     _ = @import("portal.zig");
     _ = @import("preview.zig");
 }

@@ -27,6 +27,7 @@
 #include <png.h>
 #include <jpeglib.h>
 #include <dbus/dbus.h>
+#include <pulse/pulseaudio.h>
 #include "render/raster/codec.h"
 #include "xdg-shell-client-protocol.h"
 #include "xdg-decoration-unstable-v1-client-protocol.h"
