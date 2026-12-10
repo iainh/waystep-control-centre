@@ -658,6 +658,14 @@ pub const Ui = struct {
         return changed;
     }
 
+    /// A slider for a setting: returns true when `value` should be saved,
+    /// when a drag ends or the wheel turns it, not on every step of a drag.
+    pub fn settingSlider(ui: *Ui, wid: Id, r: Rect, value: *f32, min: f32, max: f32) bool {
+        const ends = ui.dragEnds(wid);
+        const moved = ui.slider(wid, r, value, min, max);
+        return ends or (moved and ui.active != wid);
+    }
+
     /// Whether `wid`'s drag ended in this pass. Call before the widget.
     pub fn dragEnds(ui: *const Ui, wid: Id) bool {
         return ui.ev == .release and ui.active == wid;

@@ -156,6 +156,46 @@ pub const Store = struct {
         return gpa.dupe(u8, v.getString() orelse return null) catch null;
     }
 
+    /// A WindowMaker boolean as WayStep reads it (YES, Y, TRUE or 1 is
+    /// on), else `default`.
+    pub fn readBool(s: *Store, key: []const u8, default: bool) bool {
+        const v = s.readString(s.gpa, key) orelse return default;
+        defer s.gpa.free(v);
+        if (v.len == 0) return default;
+        return switch (std.ascii.toLower(v[0])) {
+            'y', 't', '1' => true,
+            'n', 'f', '0' => false,
+            else => default,
+        };
+    }
+
+    /// A WindowMaker integer, else `default`.
+    pub fn readInt(s: *Store, key: []const u8, default: i32) i32 {
+        const v = s.readString(s.gpa, key) orelse return default;
+        defer s.gpa.free(v);
+        return std.fmt.parseInt(i32, std.mem.trim(u8, v, " "), 0) catch default;
+    }
+
+    /// The index in `names` of a WindowMaker enumeration's value, compared
+    /// as WayStep compares them, else `default`.
+    pub fn readChoice(s: *Store, key: []const u8, names: []const []const u8, default: usize) usize {
+        const v = s.readString(s.gpa, key) orelse return default;
+        defer s.gpa.free(v);
+        for (names, 0..) |n, i| if (std.ascii.eqlIgnoreCase(n, v)) return i;
+        return default;
+    }
+
+    /// Sets a WindowMaker boolean.
+    pub fn writeBool(s: *Store, key: []const u8, on: bool) !void {
+        try s.write(key, if (on) "YES" else "NO");
+    }
+
+    /// Sets a WindowMaker integer.
+    pub fn writeInt(s: *Store, key: []const u8, n: i32) !void {
+        var buf: [16]u8 = undefined;
+        try s.write(key, std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable);
+    }
+
     /// Sets a WindowMaker key to `value`, property list text.
     pub fn write(s: *Store, key: []const u8, value: []const u8) !void {
         return s.writeIn("WindowMaker", key, value);

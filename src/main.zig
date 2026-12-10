@@ -20,6 +20,8 @@ const Background = @import("pages/background.zig").Page;
 const Appearance = @import("pages/appearance.zig").Page;
 const Fonts = @import("pages/fonts.zig").Page;
 const Apps = @import("pages/apps.zig").Page;
+const Keyboard = @import("pages/keyboard.zig").Page;
+const Mouse = @import("pages/mouse.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
@@ -28,13 +30,16 @@ pub const height = 520;
 const sidebar_w = 168;
 const row_h = 64;
 
-const Section = enum { displays, background, appearance, fonts, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, apps };
 
-const sections = [_]struct { section: Section, title: []const u8, icon: []const u8 }{
+/// `short` names a section in the sidebar when its title is too wide.
+const sections = [_]struct { section: Section, title: []const u8, icon: []const u8, short: ?[]const u8 = null }{
     .{ .section = .displays, .title = "Displays", .icon = @embedFile("icons/displays.xpm") },
     .{ .section = .background, .title = "Background", .icon = @embedFile("icons/background.xpm") },
     .{ .section = .appearance, .title = "Appearance", .icon = @embedFile("icons/appearance.xpm") },
     .{ .section = .fonts, .title = "Fonts", .icon = @embedFile("icons/fonts.xpm") },
+    .{ .section = .keyboard, .title = "Keyboard", .icon = @embedFile("icons/keyboard.xpm") },
+    .{ .section = .mouse, .title = "Mouse & Touchpad", .icon = @embedFile("icons/mouse.xpm"), .short = "Mouse" },
     .{ .section = .apps, .title = "Default Apps", .icon = @embedFile("icons/apps.xpm") },
 };
 
@@ -52,6 +57,8 @@ pub const App = struct {
     appearance: Appearance,
     fonts: Fonts,
     apps: Apps,
+    keyboard: Keyboard,
+    mouse: Mouse,
     /// A one-second tick for pages that count down.
     timer_fd: i32,
     ticking: bool = false,
@@ -103,10 +110,10 @@ pub const App = struct {
             }
             u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + 8, .w = 48, .h = 48 });
             const fh: i32 = @intCast(u.scr.bold_font.height);
-            u.text(u.scr.bold_font, r.x + 64, r.y + @divTrunc(row_h - fh, 2), wings.black, s.title);
+            u.text(u.scr.bold_font, r.x + 64, r.y + @divTrunc(row_h - fh, 2), wings.black, s.short orelse s.title);
         }
         // The page.
-        const title = sections[@intFromEnum(app.current)].title;
+        const title = sections[@backingInt(app.current)].title;
         u.text(u.title_font, sidebar_w + 20, 16, wings.black, title);
         const area = pageArea();
         switch (app.current) {
@@ -114,6 +121,8 @@ pub const App = struct {
             .background => app.background.pass(app, area),
             .appearance => app.appearance.pass(app, area),
             .fonts => app.fonts.pass(app, area),
+            .keyboard => app.keyboard.pass(app, area),
+            .mouse => app.mouse.pass(app, area),
             .apps => app.apps.pass(app, area),
         }
     }
@@ -207,9 +216,10 @@ fn fontConfig(store: *Store) wings.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|apps]
         \\
-        \\Changes WayStep's displays, background and theme.
+        \\Changes WayStep's displays, background, theme, fonts, keyboard,
+        \\mouse and touchpad, and default applications.
         \\
     , .{});
     return 1;
@@ -253,6 +263,8 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.appearance = Appearance.init(app);
     app.fonts = Fonts.init(app);
     app.apps = Apps.init(app);
+    app.keyboard = Keyboard.init(app);
+    app.mouse = Mouse.init(app);
     app.win.run(2, .{
         .{ .fd = app.timer_fd, .ready = App.onTick },
         .{ .fd = app.wake_fd, .ready = App.onWake },
@@ -264,6 +276,7 @@ test {
     _ = @import("pages/background.zig");
     _ = @import("pages/fonts.zig");
     _ = @import("pages/apps.zig");
+    _ = @import("pages/keyboard.zig");
     _ = @import("thumbs.zig");
     _ = @import("portal.zig");
     _ = @import("preview.zig");
