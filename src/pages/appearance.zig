@@ -88,6 +88,15 @@ const cursor_size_names = [_][]const u8{ "Default", "24", "32", "48", "64" };
 
 fn ignoreWarning(_: []const u8) void {}
 
+/// The window settings WPrefs' Appearance and Menu panels set: the key,
+/// its values as WayStep reads them, and their names here.
+const Choice = struct { key: []const u8, label: []const u8, values: []const []const u8, names: []const []const u8, default: usize };
+const window_choices = [_]Choice{
+    .{ .key = "TitleJustify", .label = "Title alignment", .values = &.{ "Left", "Center", "Right" }, .names = &.{ "Left", "Centre", "Right" }, .default = 1 },
+    .{ .key = "NewStyle", .label = "Title bar style", .values = &.{ "new", "old", "next" }, .names = &.{ "Modern", "Classic", "NeXT" }, .default = 0 },
+    .{ .key = "MenuStyle", .label = "Menu style", .values = &.{ "normal", "singletexture", "flat" }, .names = &.{ "Separate entries", "Single texture", "Flat" }, .default = 0 },
+};
+
 pub const Page = struct {
     entries: std.ArrayList(Entry) = .empty,
     list: Ui.ListState = .{},
@@ -97,6 +106,8 @@ pub const Page = struct {
     cursor_themes: std.ArrayList([]u8) = .empty,
     cursor_theme: usize = 0,
     cursor_size: usize = 0,
+    /// The value chosen of each of `window_choices`.
+    window_style: [window_choices.len]usize = undefined,
 
     const preview_w = 300;
     const preview_h = 200;
@@ -112,7 +123,20 @@ pub const Page = struct {
         }.lt);
         p.build(app, null);
         p.scanCursors(app);
+        p.readWindow(app);
         return p;
+    }
+
+    /// Reads the window settings, which a theme may also set.
+    fn readWindow(p: *Page, app: *App) void {
+        for (window_choices, 0..) |ch, i| {
+            p.window_style[i] = ch.default;
+            const cur = app.store.readString(gpa, ch.key) orelse continue;
+            defer gpa.free(cur);
+            for (ch.values, 0..) |v, n| if (std.ascii.eqlIgnoreCase(v, cur)) {
+                p.window_style[i] = n;
+            };
+        }
     }
 
     fn scan(p: *Page, app: *App, sub: []const u8) void {
@@ -296,6 +320,7 @@ pub const Page = struct {
             p.status = "Could not load this theme.";
             return;
         };
+        p.readWindow(app);
         p.status = "";
     }
 
@@ -323,30 +348,46 @@ pub const Page = struct {
         }
         if (p.status.len > 0) u.label(.{ .x = pr.x, .y = pr.y + pr.h + 62, .w = pr.w, .h = 14 }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
 
-        // The pointer.
-        const cr: Rect = .{ .x = area.x, .y = lr.y + lr.h + 16, .w = area.w, .h = area.y + area.h - lr.y - lr.h - 16 };
+        // The windows and the pointer, side by side.
+        const by = lr.y + lr.h + 16;
+        const bh = area.y + area.h - by;
+        const half = @divTrunc(area.w - 16, 2);
+        const wr: Rect = .{ .x = area.x, .y = by, .w = half, .h = bh };
+        u.frameBox(wr, "Windows");
+        for (window_choices, 0..) |ch, i| {
+            const y = wr.y + 22 + @as(i32, @intCast(i)) * 30;
+            u.label(.{ .x = wr.x + 12, .y = y + 3, .w = 104, .h = 16 }, ch.label, .{});
+            if (u.popUp(Ui.id("window-style", i), .{ .x = wr.x + 118, .y = y, .w = wr.w - 130, .h = 22 }, ch.names, &p.window_style[i], true)) {
+                app.store.write(ch.key, ch.values[p.window_style[i]]) catch {
+                    p.status = "Could not save the window style.";
+                };
+                p.build(app, null);
+            }
+        }
+
+        const cr: Rect = .{ .x = area.x + half + 16, .y = by, .w = area.w - half - 16, .h = bh };
         u.frameBox(cr, "Pointer");
         var names: std.ArrayList([]const u8) = .empty;
         defer names.deinit(gpa);
         names.append(gpa, "Default") catch {};
         for (p.cursor_themes.items) |t| names.append(gpa, t) catch {};
-        const cy = cr.y + 28;
-        u.label(.{ .x = cr.x + 14, .y = cy + 3, .w = 60, .h = 16 }, "Theme", .{});
-        if (u.popUp(Ui.id("cursor-theme", 0), .{ .x = cr.x + 70, .y = cy, .w = 200, .h = 22 }, names.items, &p.cursor_theme, true)) {
+        const cy = cr.y + 22;
+        u.label(.{ .x = cr.x + 12, .y = cy + 3, .w = 50, .h = 16 }, "Theme", .{});
+        if (u.popUp(Ui.id("cursor-theme", 0), .{ .x = cr.x + 64, .y = cy, .w = cr.w - 76, .h = 22 }, names.items, &p.cursor_theme, true)) {
             const v = if (p.cursor_theme == 0) "\"\"" else std.fmt.allocPrint(gpa, "\"{s}\"", .{p.cursor_themes.items[p.cursor_theme - 1]}) catch return;
             defer if (p.cursor_theme != 0) gpa.free(v);
             app.store.write("CursorTheme", v) catch {
                 p.status = "Could not save the pointer theme.";
             };
         }
-        u.label(.{ .x = cr.x + 300, .y = cy + 3, .w = 50, .h = 16 }, "Size", .{});
-        if (u.popUp(Ui.id("cursor-size", 0), .{ .x = cr.x + 350, .y = cy, .w = 100, .h = 22 }, &cursor_size_names, &p.cursor_size, true)) {
+        u.label(.{ .x = cr.x + 12, .y = cy + 33, .w = 50, .h = 16 }, "Size", .{});
+        if (u.popUp(Ui.id("cursor-size", 0), .{ .x = cr.x + 64, .y = cy + 30, .w = 100, .h = 22 }, &cursor_size_names, &p.cursor_size, true)) {
             var buf: [16]u8 = undefined;
             app.store.write("CursorSize", std.fmt.bufPrint(&buf, "{d}", .{cursor_sizes[p.cursor_size]}) catch "0") catch {
                 p.status = "Could not save the pointer size.";
             };
         }
-        u.label(.{ .x = cr.x + 14, .y = cy + 30, .w = cr.w - 28, .h = 14 }, "Programs already running keep the pointer they loaded.", .{ .font = u.small_font });
+        u.label(.{ .x = cr.x + 12, .y = cy + 62, .w = cr.w - 24, .h = 28 }, "Programs already running keep the pointer they loaded.", .{ .font = u.small_font, .wrap = true });
     }
 
     fn drawRow(p: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {
