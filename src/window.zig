@@ -63,13 +63,47 @@ pub const Frame = struct {
 
 /// `img` scaled to w x h device pixels at (x, y) on `cv`, clipped.
 fn drawImage(cv: font.Canvas, img: *toolkit.raster.Image, x: i32, y: i32, w: i32, h: i32) void {
-    const raster = toolkit.raster;
-    const scaled = if (img.width == w and img.height == h)
-        img.retain()
-    else
-        raster.smoothScaleImage(img, @intCast(w), @intCast(h), .mitchell) catch return;
-    defer scaled.release();
-    raster.toCanvas(scaled, cv.pixels, cv.width, cv.height, x, y);
+    const scaled = scaledImage(img, w, h) orelse return;
+    toolkit.raster.toCanvas(scaled, cv.pixels, cv.width, cv.height, x, y);
+}
+
+/// Images scaled to a size other than their own, kept while each frame
+/// draws them, so a preview or thumbnail is not scaled again on every
+/// repaint. Each entry holds a reference to its source, so a source's
+/// address cannot be reused while it is a key. Main thread only.
+const Scaled = struct { src: *toolkit.raster.Image, w: i32, h: i32, img: *toolkit.raster.Image, used: bool };
+var scaled_cache: std.ArrayList(Scaled) = .empty;
+
+/// `img` at w x h, owned by `img` or the cache.
+fn scaledImage(img: *toolkit.raster.Image, w: i32, h: i32) ?*toolkit.raster.Image {
+    if (img.width == w and img.height == h) return img;
+    for (scaled_cache.items) |*e| if (e.src == img and e.w == w and e.h == h) {
+        e.used = true;
+        return e.img;
+    };
+    const scaled = toolkit.raster.smoothScaleImage(img, @intCast(w), @intCast(h), .mitchell) catch return null;
+    scaled_cache.append(gpa, .{ .src = img.retain(), .w = w, .h = h, .img = scaled, .used = true }) catch {
+        img.release();
+        scaled.release();
+        return null;
+    };
+    return scaled;
+}
+
+/// Drops the scaled images the frame just presented did not draw.
+fn sweepScaled() void {
+    var i: usize = 0;
+    while (i < scaled_cache.items.len) {
+        const e = &scaled_cache.items[i];
+        if (e.used) {
+            e.used = false;
+            i += 1;
+            continue;
+        }
+        e.src.release();
+        e.img.release();
+        _ = scaled_cache.swapRemove(i);
+    }
 }
 
 pub const Window = struct {
@@ -221,6 +255,7 @@ pub const Window = struct {
 
     fn present(w: *Window) void {
         w.dirty = false;
+        defer sweepScaled();
         const s = w.scale();
         const lw: u32 = @intCast(w.width);
         const lh: u32 = @intCast(w.height);
@@ -597,12 +632,12 @@ pub const Window = struct {
 
 /// RGBA bytes to XRGB8888 (B, G, R, X in memory).
 fn toXrgb(dst: []u8, src: []const u8) void {
-    var i: usize = 0;
-    while (i + 3 < src.len and i + 3 < dst.len) : (i += 4) {
-        dst[i] = src[i + 2];
-        dst[i + 1] = src[i + 1];
-        dst[i + 2] = src[i];
-        dst[i + 3] = 0xff;
+    // A word at a time: bytes R G B x become B G R 0xff.
+    const n = @min(src.len, dst.len) / 4;
+    for (0..n) |i| {
+        const v = std.mem.readInt(u32, src[i * 4 ..][0..4], .little);
+        const out = 0xff000000 | (v & 0x00ff00) | ((v >> 16) & 0xff) | ((v & 0xff) << 16);
+        std.mem.writeInt(u32, dst[i * 4 ..][0..4], out, .little);
     }
 }
 
@@ -622,17 +657,29 @@ fn finish(frame: *const Frame, log: *const font.DeviceLog, pixels: []const u8, l
 }
 
 /// Each device pixel from (x0, y0) to (x1, y1) takes the logical pixel it
-/// falls in.
+/// falls in. The source column of each device column is worked out once,
+/// and a device row from the same logical row as the one above is a copy
+/// of it.
 fn upscale(src: []const u8, sw: u32, sh: u32, dst: []u8, dw: u32, s: f32, x0: u32, y0: u32, x1: u32, y1: u32) void {
+    if (x0 >= x1 or y0 >= y1) return;
+    const n = x1 - x0;
+    const cols = gpa.alloc(u32, n) catch return;
+    defer gpa.free(cols);
+    for (cols, x0..) |*col, x| col.* = @min(sw - 1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(x)) / s)));
+    // Both are whole XRGB pixels from malloc or mmap, so 4-byte aligned.
+    const src32: [*]const u32 = @ptrCast(@alignCast(src.ptr));
+    const dst32: [*]u32 = @ptrCast(@alignCast(dst.ptr));
+    var prev: ?struct { sy: u32, y: u32 } = null;
     var y: u32 = y0;
     while (y < y1) : (y += 1) {
         const sy = @min(sh - 1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(y)) / s)));
-        var x: u32 = x0;
-        while (x < x1) : (x += 1) {
-            const sx = @min(sw - 1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(x)) / s)));
-            const so = (@as(usize, sy) * sw + sx) * 4;
-            const do_ = (@as(usize, y) * dw + x) * 4;
-            @memcpy(dst[do_..][0..4], src[so..][0..4]);
-        }
+        const row = dst32[@as(usize, y) * dw + x0 ..][0..n];
+        if (prev) |p| if (p.sy == sy) {
+            @memcpy(row, dst32[@as(usize, p.y) * dw + x0 ..][0..n]);
+            continue;
+        };
+        const srow = src32[@as(usize, sy) * sw ..];
+        for (row, cols) |*d, col| d.* = srow[col];
+        prev = .{ .sy = sy, .y = y };
     }
 }

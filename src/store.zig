@@ -163,7 +163,25 @@ pub const Store = struct {
 
     /// Sets a key of `domain` to `value`, property list text.
     pub fn writeIn(s: *Store, domain: []const u8, key: []const u8, value: []const u8) !void {
+        if (s.userHas(domain, key, value)) return;
         if (try s.withCtx(toolkit.tools.wdefaults.writeKey, .{ domain, key, value }) != 0) return error.WriteFailed;
+    }
+
+    /// Whether the user's own file sets `key` to `value` already, so
+    /// writing it would only cost a sync to disk. Compared as writeKey
+    /// writes: key and strings case-sensitively.
+    fn userHas(s: *Store, domain: []const u8, key: []const u8, value: []const u8) bool {
+        const path = toolkit.xdg_paths.userDefaultsPath(s.gpa, s.env, s.home(), domain) catch return false;
+        defer s.gpa.free(path);
+        const want = proplist.parse(s.gpa, value, null) catch return false;
+        defer want.release();
+        const d = proplist.parseFile(s.gpa, s.io, .cwd(), path, null) catch return false;
+        defer d.release();
+        const saved = common.setCaseSensitive(true);
+        defer _ = common.setCaseSensitive(saved);
+        if (!d.isDictionary()) return false;
+        const have = d.getStr(key) orelse return false;
+        return have.isEqual(want);
     }
 
     /// Sets a key of `domain` to a property list.
