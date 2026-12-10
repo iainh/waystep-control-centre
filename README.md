@@ -12,6 +12,7 @@ sections in a sidebar and changes applied as they are made.
 | Appearance | The theme pack or style, loaded as `waystep-setstyle` loads it, optionally keeping your fonts, with a preview; the pointer's theme and size (`CursorTheme`, `CursorSize`). |
 | Keyboard | The layouts in use, in order, chosen from XKB's list with a search (`KeyboardLayouts`); the keys that switch layouts, what Caps Lock does, the Compose key and the alternate characters key (`KeyboardOptions`, keeping options set by hand); Num Lock at start; and key repeat (`KeyRepeat`, `KeyRepeatDelay`, `KeyRepeatRate`). |
 | Mouse & Touchpad | The primary button and double-click delay; each kind's speed, acceleration, scroll speed, natural scrolling and middle click; whether the touchpad is on, tap to click, tap and drag, drag lock, disable while typing, how it scrolls, how it right-clicks and what a two-finger tap does. WayStep sets them on every device through libinput. |
+| Bluetooth | Turning Bluetooth on and off and being visible to other devices; the devices set up, with whether they are connected and their battery, to connect, disconnect or forget; and devices nearby, found while the page shows, to set up, answering the device's PIN or number question on the page. Devices set up are trusted, so they connect again by themselves. It talks to BlueZ over the system bus. |
 | Sound | The output sounds play through, its volume, balance and mute; the input recorded from, its volume and mute; and each program playing sound, with its volume, mute and the output it plays through. It talks to PipeWire through its PulseAudio service (pipewire-pulse), or to PulseAudio, and changes apply at once. |
 | Notifications | Whether WayStep shows notifications, Do Not Disturb (critical ones still show), the corner or edge they appear at, picked on a picture of the screen (`NotificationPosition`), and how long they stay (`NotificationTimeout`). A button sends a test notification. |
 | Screen Lock | When the screen blanks (`ScreenBlankDelay`), whether and how long after blanking it locks (`ScreenLock`, `ScreenLockDelay`), locking before sleep (`LockOnSuspend`) and the locker program (`LockCommand`, swaylock by default), with a warning when it isn't installed. Lock Now locks at once through logind. |
@@ -20,7 +21,7 @@ It writes the defaults domains with the same code as WayStep's
 `waystep-wdwrite`, `waystep-setbg` and `waystep-setstyle`, and a running
 WayStep applies the change at once.
 
-`--page displays|background|appearance|fonts|keyboard|mouse|sound|notifications|lock|apps` opens on a section.
+`--page displays|background|appearance|fonts|keyboard|mouse|bluetooth|sound|notifications|lock|apps` opens on a section.
 
 ## Building
 

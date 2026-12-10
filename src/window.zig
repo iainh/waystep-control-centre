@@ -216,8 +216,9 @@ pub const Window = struct {
 
     /// A file descriptor polled with the window's, such as a timerfd or an
     /// eventfd: when it is readable, its 8-byte count is read and
-    /// `ready` runs with the handler's context.
-    pub const Watch = struct { fd: i32, ready: *const fn (ctx: *anyopaque) void };
+    /// `ready` runs with the handler's context. A `raw` one, such as a
+    /// socket, is left for `ready` to read; a negative one is not polled.
+    pub const Watch = struct { fd: i32, ready: *const fn (ctx: *anyopaque) void, raw: bool = false };
 
     /// Runs until the window is closed, polling `watches` too.
     pub fn run(w: *Window, comptime n_watches: usize, watches: [n_watches]Watch) void {
@@ -243,7 +244,7 @@ pub const Window = struct {
             if (fds[1].revents & c.POLLIN != 0) w.repeatFired();
             for (watches, 2..) |wa, i| if (fds[i].revents & c.POLLIN != 0) {
                 var count: u64 = 0;
-                _ = c.read(wa.fd, &count, 8);
+                if (!wa.raw) _ = c.read(wa.fd, &count, 8);
                 wa.ready(w.handler.ctx);
             };
         }

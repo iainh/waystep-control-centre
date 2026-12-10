@@ -25,15 +25,16 @@ const Mouse = @import("pages/mouse.zig").Page;
 const NotificationsPage = @import("pages/notifications.zig").Page;
 const Lock = @import("pages/lock.zig").Page;
 const Sound = @import("pages/sound.zig").Page;
+const Bluetooth = @import("pages/bluetooth.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
 pub const width = 760;
-pub const height = 584;
+pub const height = 640;
 const sidebar_w = 168;
 const row_h = 52;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, sound, notifications, lock, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, bluetooth, sound, notifications, lock, apps };
 
 /// `short` names a section in the sidebar when its title is too wide.
 const sections = [_]struct { section: Section, title: []const u8, icon: []const u8, short: ?[]const u8 = null }{
@@ -43,6 +44,7 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
     .{ .section = .fonts, .title = "Fonts", .icon = @embedFile("icons/fonts.xpm") },
     .{ .section = .keyboard, .title = "Keyboard", .icon = @embedFile("icons/keyboard.xpm") },
     .{ .section = .mouse, .title = "Mouse & Touchpad", .icon = @embedFile("icons/mouse.xpm"), .short = "Mouse" },
+    .{ .section = .bluetooth, .title = "Bluetooth", .icon = @embedFile("icons/bluetooth.xpm") },
     .{ .section = .sound, .title = "Sound", .icon = @embedFile("icons/sound.xpm") },
     .{ .section = .notifications, .title = "Notifications", .icon = @embedFile("icons/notifications.xpm") },
     .{ .section = .lock, .title = "Screen Lock", .icon = @embedFile("icons/lock.xpm") },
@@ -65,6 +67,7 @@ pub const App = struct {
     apps: Apps,
     keyboard: Keyboard,
     mouse: Mouse,
+    bluetooth: Bluetooth,
     sound: Sound,
     notifications: NotificationsPage,
     lock: Lock,
@@ -132,6 +135,7 @@ pub const App = struct {
             .fonts => app.fonts.pass(app, area),
             .keyboard => app.keyboard.pass(app, area),
             .mouse => app.mouse.pass(app, area),
+            .bluetooth => app.bluetooth.pass(app, area),
             .sound => app.sound.pass(app, area),
             .notifications => app.notifications.pass(app, area),
             .lock => app.lock.pass(app, area),
@@ -142,6 +146,7 @@ pub const App = struct {
     /// The page being left closes its pop-ups and stops counting down.
     fn leavePages(app: *App) void {
         app.displays.leave(app);
+        app.bluetooth.leave();
     }
 
     fn paint(ctx: *anyopaque, frame: *Window.Frame) void {
@@ -186,6 +191,14 @@ pub const App = struct {
     fn onWake(ctx: *anyopaque) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         app.background.wake(app);
+        app.bluetooth.bus.ready();
+        app.win.redraw();
+    }
+
+    /// BlueZ sent something.
+    fn onBluez(ctx: *anyopaque) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.bluetooth.bus.ready();
         app.win.redraw();
     }
 
@@ -228,11 +241,11 @@ fn fontConfig(store: *Store) wings.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|sound|notifications|lock|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|bluetooth|sound|notifications|lock|apps]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
-        \\mouse and touchpad, sound, notifications, screen lock and
-        \\default applications.
+        \\mouse and touchpad, Bluetooth, sound, notifications, screen lock
+        \\and default applications.
         \\
     , .{});
     return 1;
@@ -278,12 +291,14 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.apps = Apps.init(app);
     app.keyboard = Keyboard.init(app);
     app.mouse = Mouse.init(app);
+    app.bluetooth = Bluetooth.init(app);
     app.sound = Sound.init(app);
     app.notifications = NotificationsPage.init(app);
     app.lock = Lock.init(app);
-    app.win.run(2, .{
+    app.win.run(3, .{
         .{ .fd = app.timer_fd, .ready = App.onTick },
         .{ .fd = app.wake_fd, .ready = App.onWake },
+        .{ .fd = app.bluetooth.bus.fd, .ready = App.onBluez, .raw = true },
     });
     return 0;
 }
