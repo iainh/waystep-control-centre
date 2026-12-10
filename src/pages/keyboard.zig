@@ -99,7 +99,18 @@ const option_groups = [_]OptionGroup{
         .values = &.{ "", "compose:ralt", "compose:rwin", "compose:menu", "compose:rctrl", "compose:caps" },
         .names = &.{ "Not set", "Right Alt", "Right Super", "Menu", "Right Ctrl", "Caps Lock" },
     },
+    .{
+        .label = "Alternate chars",
+        .prefixes = &.{"lv3:"},
+        .values = &.{ "", "lv3:ralt_switch", "lv3:lalt_switch", "lv3:rwin_switch", "lv3:lwin_switch", "lv3:menu_switch", "lv3:switch" },
+        .names = &.{ "Layout default", "Right Alt", "Left Alt", "Right Super", "Left Super", "Menu", "Right Ctrl" },
+    },
 };
+
+/// NumLock: what Num Lock is when WayStep starts or a keyboard is
+/// plugged in, as KDE sets it.
+const num_lock_values = [_][]const u8{ "Unchanged", "On", "Off" };
+const num_lock_names = [_][]const u8{ "Leave as it is", "On", "Off" };
 
 /// Sets `group`'s option among `opts` to `value` ("" for none), keeping
 /// the options other groups and the user set.
@@ -167,6 +178,7 @@ pub const Page = struct {
     used_list: Ui.ListState = .{},
     options: std.ArrayList([]u8) = .empty,
     option_choice: [option_groups.len]usize = undefined,
+    num_lock: usize,
     repeat: bool,
     delay: f32,
     rate: f32,
@@ -176,6 +188,7 @@ pub const Page = struct {
         var p: Page = .{
             .search = wings.TextField.init(app.ui.scr.normal_font, .{ .h = 22 }),
             .repeat = app.store.readBool("KeyRepeat", true),
+            .num_lock = app.store.readChoice("NumLock", &num_lock_values, 0),
             .delay = @floatFromInt(std.math.clamp(app.store.readInt("KeyRepeatDelay", 600), 100, 2000)),
             .rate = @floatFromInt(std.math.clamp(app.store.readInt("KeyRepeatRate", 25), 1, 100)),
         };
@@ -289,7 +302,11 @@ pub const Page = struct {
         const half = @divTrunc(area.w - 12, 2);
         const kr: Rect = .{ .x = area.x, .y = top, .w = half, .h = h };
         u.frameBox(kr, "Special keys");
-        for (1..option_groups.len) |i| p.optionPopUp(app, i, kr.x + 12, kr.y + 22 + @as(i32, @intCast(i - 1)) * 30, kr.w - 24);
+        for (1..option_groups.len) |i| p.optionPopUp(app, i, kr.x + 12, kr.y + 20 + @as(i32, @intCast(i - 1)) * 28, kr.w - 24);
+        const ny = kr.y + 20 + @as(i32, option_groups.len - 1) * 28;
+        u.label(.{ .x = kr.x + 12, .y = ny + 3, .w = 100, .h = 16 }, "Num Lock", .{});
+        if (u.popUp(Ui.id("kb-numlock", 0), .{ .x = kr.x + 114, .y = ny, .w = kr.w - 126, .h = 22 }, &num_lock_names, &p.num_lock, true))
+            p.saved(app.store.write("NumLock", num_lock_values[p.num_lock]));
 
         const rr: Rect = .{ .x = area.x + half + 12, .y = top, .w = area.w - half - 12, .h = h };
         u.frameBox(rr, "Key repeat");
