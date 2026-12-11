@@ -98,88 +98,157 @@ pub const Page = struct {
         p.status = if (r) |_| "" else |_| "Could not save the setting.";
     }
 
+    /// The width of a slider's label column.
+    fn sliderLabelW(u: *Ui) i32 {
+        return @max(92, u.labelsW(&.{ "Speed", "Scroll speed", "Double-click" }) + 2);
+    }
+
+    /// The height of a slider with the names of its ends below it.
+    fn sliderH(u: *Ui) i32 {
+        return u.rowH() + 2 + u.smallH() + 2;
+    }
+
     /// A slider with its label and the names of its ends. Returns true
     /// when the value should be saved.
     fn slider(app: *App, wid: ui_mod.Id, x: i32, y: i32, w: i32, label: []const u8, ends: [2][]const u8, value: *f32, min: f32, max: f32) bool {
         const u = &app.ui;
-        u.label(.{ .x = x, .y = y + 3, .w = 90, .h = 16 }, label, .{});
-        const r: Rect = .{ .x = x + 92, .y = y, .w = w - 92, .h = 20 };
+        const lw = sliderLabelW(u);
+        const sh = u.rowH();
+        u.label(.{ .x = x, .y = y + @divTrunc(sh - u.lineH(), 2) + 1, .w = lw - 2, .h = u.lineH() }, label, .{});
+        const r: Rect = .{ .x = x + lw, .y = y, .w = w - lw, .h = sh };
         const save = u.settingSlider(wid, r, value, min, max);
-        u.label(.{ .x = r.x, .y = y + 22, .w = 60, .h = 12 }, ends[0], .{ .font = u.small_font });
-        u.label(.{ .x = r.x + r.w - 60, .y = y + 22, .w = 60, .h = 12 }, ends[1], .{ .font = u.small_font, .alignment = .right });
+        const ew = @min(@divTrunc(r.w, 2), @max(60, @max(u.labelW(u.small_font, ends[0]), u.labelW(u.small_font, ends[1]))));
+        u.label(.{ .x = r.x, .y = y + sh + 2, .w = ew, .h = u.smallH() }, ends[0], .{ .font = u.small_font });
+        u.label(.{ .x = r.x + r.w - ew, .y = y + sh + 2, .w = ew, .h = u.smallH() }, ends[1], .{ .font = u.small_font, .alignment = .right });
         return save;
     }
 
     /// Speed, acceleration and scrolling speed; returns the y below them.
     fn motion(p: *Page, app: *App, m: *Motion, x: i32, y: i32, w: i32) i32 {
+        const u = &app.ui;
+        const lw = sliderLabelW(u);
+        const ay = y + sliderH(u);
         if (slider(app, Ui.id(m.speed_key, 0), x, y, w, "Speed", .{ "Slow", "Fast" }, &m.speed, -100, 100))
             p.saved(app.store.writeInt(m.speed_key, @intFromFloat(@round(m.speed))));
-        if (app.ui.checkBox(Ui.id(m.accel_key, 0), .{ .x = x + 92, .y = y + 38, .w = w - 92, .h = 20 }, "Acceleration", &m.accel))
+        // Under the slider, else as far right as it fits.
+        const ax = x + @min(lw, w - u.checkW("Acceleration"));
+        if (u.checkBox(Ui.id(m.accel_key, 0), .{ .x = ax, .y = ay, .w = x + w - ax, .h = u.rowH() }, "Acceleration", &m.accel))
             p.saved(app.store.write(m.accel_key, accel_values[@intFromBool(!m.accel)]));
-        if (slider(app, Ui.id(m.scroll_key, 0), x, y + 66, w, "Scroll speed", .{ "Slow", "Fast" }, &m.scroll, -2, 2))
+        const sy = ay + u.rowH() + 8;
+        if (slider(app, Ui.id(m.scroll_key, 0), x, sy, w, "Scroll speed", .{ "Slow", "Fast" }, &m.scroll, -2, 2))
             p.saved(app.store.writeInt(m.scroll_key, @intFromFloat(@round(100 * std.math.exp2(m.scroll)))));
-        return y + 104;
+        return sy + sliderH(u);
     }
 
-    fn switches(p: *Page, app: *App, comptime list: []const Switch, on: []bool, x: i32, y: i32, w: i32) i32 {
+    /// Check boxes, each label wrapping onto more lines when it is too
+    /// wide; returns the y below them.
+    fn switches(p: *Page, app: *App, comptime list: []const Switch, on: []bool, x: i32, y0: i32, w: i32) i32 {
+        const u = &app.ui;
+        var y = y0;
         for (list, 0..) |sw, i| {
-            const r: Rect = .{ .x = x, .y = y + @as(i32, @intCast(i)) * 24, .w = w, .h = 20 };
-            if (app.ui.checkBox(Ui.id(sw.key, 0), r, sw.label, &on[i])) p.saved(app.store.writeBool(sw.key, on[i]));
+            // The text starts past the mark, 21 pixels in.
+            const r: Rect = .{ .x = x, .y = y, .w = w, .h = @max(u.rowH(), u.wrapH(null, w - 21, sw.label) + 4) };
+            if (u.checkBox(Ui.id(sw.key, 0), r, sw.label, &on[i])) p.saved(app.store.writeBool(sw.key, on[i]));
+            y += r.h + 4;
         }
-        return y + 24 * @as(i32, list.len);
+        return y;
     }
 
-    fn choice(p: *Page, app: *App, ch: Choice, sel: *usize, x: i32, y: i32, w: i32) void {
-        app.ui.label(.{ .x = x, .y = y + 3, .w = 98, .h = 16 }, ch.label, .{});
-        if (app.ui.popUp(Ui.id(ch.key, 0), .{ .x = x + 100, .y = y, .w = w - 100, .h = 22 }, ch.names, sel, true))
+    /// A pop-up's width for its widest item, with room for its arrow.
+    /// The height of `choice`.
+    fn choiceH(u: *Ui, ch: Choice, w: i32, lw: i32) i32 {
+        return if (lw + u.popUpW(ch.names, 0) > w) u.lineH() + 2 + u.fieldH() else u.fieldH();
+    }
+
+    /// A choice's label and pop-up, the pop-up `lw` in; when they do not
+    /// fit side by side, the label is above the pop-up. Returns the y
+    /// below them.
+    fn choice(p: *Page, app: *App, ch: Choice, sel: *usize, x: i32, y: i32, w: i32, lw: i32) i32 {
+        const u = &app.ui;
+        const fh = u.fieldH();
+        var py = y;
+        var px = x + lw;
+        if (choiceH(u, ch, w, lw) > fh) {
+            u.label(.{ .x = x, .y = y, .w = w, .h = u.lineH() }, ch.label, .{});
+            py = y + u.lineH() + 2;
+            px = x;
+        } else u.label(.{ .x = x, .y = y + @divTrunc(fh - u.lineH(), 2), .w = lw - 2, .h = u.lineH() }, ch.label, .{});
+        if (u.popUp(Ui.id(ch.key, 0), .{ .x = px, .y = py, .w = x + w - px, .h = fh }, ch.names, sel, true))
             p.saved(app.store.write(ch.key, ch.values[sel.*]));
+        return py + fh;
     }
 
     pub fn pass(p: *Page, app: *App, area: Rect) void {
         const u = &app.ui;
+        const row = u.rowH();
+        const fh = u.fieldH();
 
-        // The primary button and whether the touchpad is used.
-        const gr: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = 52 };
+        // The primary button and whether the touchpad is used: on one row
+        // across the page when they fit, else in rows above the mouse's
+        // settings, the touchpad's taking the page's height.
+        const half = @divTrunc(area.w - 12, 2);
+        const pw = @max(106, u.labelW(null, "Primary button") + 2);
+        const left_w = @max(64, u.checkW("Left") + 16);
+        const right_w = @max(70, u.checkW("Right") + 16);
+        const tlw = @max(100, u.labelW(null, touchpad_mode.label) + 2);
+        const cw = tlw + u.popUpW(touchpad_mode.names, 170);
+        const wide = pw + left_w + 2 + right_w + 16 + cw <= area.w - 24;
+        const gx = area.x + 12;
+        const gw = (if (wide) area.w else half) - 24;
+        // The radio buttons go beside their label, else below it.
+        const beside = pw + left_w + 2 + right_w <= gw;
+        const ly = area.y + u.frameTop() - 2;
+        const ry = if (beside) ly else ly + u.lineH() + 2;
+        const rx = if (beside) gx + pw else gx;
+        const cy = if (wide) ly - 1 else ry + row + 6;
+        const ch_h = if (wide) fh else choiceH(u, touchpad_mode, gw, tlw);
+        const gr: Rect = .{ .x = area.x, .y = area.y, .w = gw + 24, .h = cy + ch_h + 11 - area.y };
         u.frameBox(gr, "General");
-        u.label(.{ .x = gr.x + 12, .y = gr.y + 23, .w = 104, .h = 16 }, "Primary button", .{});
-        if (u.radio(Ui.id("primary", 0), .{ .x = gr.x + 118, .y = gr.y + 20, .w = 64, .h = 20 }, "Left", !p.left_handed)) {
+        u.label(.{ .x = gx, .y = ly + @divTrunc(row - u.lineH(), 2) + 1, .w = pw - 2, .h = u.lineH() }, "Primary button", .{});
+        if (u.radio(Ui.id("primary", 0), .{ .x = rx, .y = ry, .w = left_w, .h = row }, "Left", !p.left_handed)) {
             p.left_handed = false;
             p.saved(app.store.writeBool("LeftHanded", false));
         }
-        if (u.radio(Ui.id("primary", 1), .{ .x = gr.x + 184, .y = gr.y + 20, .w = 70, .h = 20 }, "Right", p.left_handed)) {
+        if (u.radio(Ui.id("primary", 1), .{ .x = rx + left_w + 2, .y = ry, .w = right_w, .h = row }, "Right", p.left_handed)) {
             p.left_handed = true;
             p.saved(app.store.writeBool("LeftHanded", true));
         }
-        p.choice(app, touchpad_mode, &p.touchpad_mode, gr.x + gr.w - 282, gr.y + 19, 270);
+        if (wide)
+            _ = p.choice(app, touchpad_mode, &p.touchpad_mode, gx + gw - cw, cy, cw, tlw)
+        else
+            _ = p.choice(app, touchpad_mode, &p.touchpad_mode, gx, cy, gw, tlw);
 
+        // A note across the page's foot.
+        const note = if (p.status.len > 0) p.status else "Changes apply at once to every mouse and touchpad, also ones plugged in later.";
+        const note_h = @max(u.smallH(), u.wrapH(u.small_font, area.w, note));
         const top = gr.y + gr.h + 12;
-        const h = area.y + area.h - top - 18;
-        const half = @divTrunc(area.w - 12, 2);
+        const bottom = area.y + area.h - note_h - 4;
 
         // The mouse.
-        const mr: Rect = .{ .x = area.x, .y = top, .w = half, .h = h };
+        const mr: Rect = .{ .x = area.x, .y = top, .w = half, .h = bottom - top };
         u.frameBox(mr, "Mouse");
         const mx = mr.x + 12;
         const mw = mr.w - 24;
-        var y = p.motion(app, &p.mouse, mx, mr.y + 22, mw);
+        var y = p.motion(app, &p.mouse, mx, mr.y + u.frameTop(), mw);
         y = p.switches(app, &mouse_switches, &p.mouse_on, mx, y, mw) + 12;
         if (slider(app, Ui.id("double-click", 0), mx, y, mw, "Double-click", .{ "Short", "Long" }, &p.double_click, 100, 1000))
             p.saved(app.store.writeInt("DoubleClickTime", @intFromFloat(@round(p.double_click))));
-        u.label(.{ .x = mx, .y = y + 40, .w = mw, .h = 28 }, "How long a double click may take, in WayStep's title bars, menus and icons.", .{ .font = u.small_font, .wrap = true });
+        const dc = "How long a double click may take, in WayStep's title bars, menus and icons.";
+        u.label(.{ .x = mx, .y = y + sliderH(u) + 2, .w = mw, .h = @max(28, u.wrapH(u.small_font, mw, dc)) }, dc, .{ .font = u.small_font, .wrap = true });
 
         // The touchpad.
-        const tr: Rect = .{ .x = area.x + half + 12, .y = top, .w = area.w - half - 12, .h = h };
+        const ttop = if (wide) top else area.y;
+        const tr: Rect = .{ .x = area.x + half + 12, .y = ttop, .w = area.w - half - 12, .h = bottom - ttop };
         u.frameBox(tr, "Touchpad");
         const tx = tr.x + 12;
         const tw = tr.w - 24;
-        y = p.motion(app, &p.touchpad, tx, tr.y + 22, tw);
+        y = p.motion(app, &p.touchpad, tx, tr.y + u.frameTop(), tw);
         y = p.switches(app, &touchpad_switches, &p.touchpad_on, tx, y, tw) + 4;
-        for (touchpad_choices, 0..) |ch, i| {
-            p.choice(app, ch, &p.touchpad_choice[i], tx, y, tw);
-            y += 28;
-        }
+        var labels: [touchpad_choices.len][]const u8 = undefined;
+        for (touchpad_choices, 0..) |ch, i| labels[i] = ch.label;
+        const lw = @max(100, u.labelsW(&labels) + 2);
+        for (touchpad_choices, 0..) |ch, i| y = p.choice(app, ch, &p.touchpad_choice[i], tx, y, tw, lw) + 6;
 
-        const note = if (p.status.len > 0) p.status else "Changes apply at once to every mouse and touchpad, also ones plugged in later.";
-        u.label(.{ .x = area.x, .y = area.y + area.h - 14, .w = area.w, .h = 14 }, note, .{ .font = u.small_font, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else wings.black });
+        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.small_font, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else wings.black });
     }
 };

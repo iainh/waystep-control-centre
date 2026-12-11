@@ -17,12 +17,21 @@ const App = @import("../main.zig").App;
 const nm = @import("../nm.zig");
 
 const gpa = std.heap.c_allocator;
-const row_h = 40;
 const max_rows = 64;
 const red: wings.Rgb = .{ .r = 0x90, .g = 0, .b = 0 };
 /// How often the networks are put in order of signal strength, in
 /// milliseconds, as on the Bluetooth page: rows do not jump about.
 const sort_interval = 3000;
+
+/// A network's row: its name over a line of detail, beside its buttons.
+fn rowH(u: *const Ui) i32 {
+    return @max(40, @max(u.lineH() + u.smallH() + 10, u.buttonH() + 16));
+}
+
+/// From a frame's top to its first line of text.
+fn frameText(u: *const Ui) i32 {
+    return u.frameTop() - 2;
+}
 
 fn nowMs() i64 {
     var ts: c.struct_timespec = undefined;
@@ -59,9 +68,27 @@ pub const Page = struct {
     }
 
     fn message(app: *App, area: Rect, text: []const u8) void {
-        const r: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = 70 };
-        app.ui.frameBox(r, "Network");
-        app.ui.label(.{ .x = r.x + 12, .y = r.y + 22, .w = r.w - 24, .h = 34 }, text, .{ .wrap = true });
+        const u = &app.ui;
+        const text_h = @max(34, u.wrapH(null, area.w - 24, text));
+        const r: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = u.frameTop() + text_h + 14 };
+        u.frameBox(r, "Network");
+        u.label(.{ .x = r.x + 12, .y = r.y + u.frameTop(), .w = r.w - 24, .h = text_h }, text, .{ .wrap = true });
+    }
+
+    /// The height of a wired device's frame.
+    fn wiredH(u: *const Ui) i32 {
+        return frameText(u) + u.lineH() + 4 + u.smallH() + 12;
+    }
+
+    /// What the password panel asks.
+    fn askText(buf: []u8, ssid: []const u8) []const u8 {
+        return std.fmt.bufPrint(buf, "Type the password for \u{201c}{s}\u{201d}.", .{ssid}) catch "";
+    }
+
+    /// The height of the password panel's question.
+    fn askH(u: *const Ui, w: i32, ssid: []const u8) i32 {
+        var buf: [256]u8 = undefined;
+        return @max(32, u.wrapH(null, w - 24, askText(&buf, ssid)));
     }
 
     pub fn pass(p: *Page, app: *App, area: Rect) void {
@@ -78,11 +105,13 @@ pub const Page = struct {
         for (n.devices.items.items) |*d| {
             if (d.kind != nm.ethernet or !d.managed()) continue;
             any = true;
-            p.wired(app, d, .{ .x = area.x, .y = y, .w = area.w, .h = 66 });
-            y += 66 + 10;
+            p.wired(app, d, .{ .x = area.x, .y = y, .w = area.w, .h = wiredH(u) });
+            y += wiredH(u) + 10;
         }
-        const prompt_h: i32 = if (p.asking != null) 104 else 0;
-        const bottom = area.y + area.h - 18 - (if (prompt_h > 0) prompt_h + 10 else 0);
+        const note = n.err orelse "Networks you join are saved, and joined again by themselves when they are in range.";
+        const note_h = @max(14, u.wrapH(u.small_font, area.w, note));
+        const prompt_h: i32 = if (p.asking) |s| u.frameTop() + askH(u, area.w, s) + 16 + u.buttonH() + 10 else 0;
+        const bottom = area.y + area.h - note_h - 4 - (if (prompt_h > 0) prompt_h + 10 else 0);
         if (n.wifiDevice()) |d| {
             any = true;
             p.wifiBox(app, d, .{ .x = area.x, .y = y, .w = area.w, .h = bottom - y });
@@ -90,8 +119,7 @@ pub const Page = struct {
         if (!any) return message(app, area, "This computer has no network devices that NetworkManager manages.");
         if (p.asking != null) p.passwordPanel(app, .{ .x = area.x, .y = bottom + 10, .w = area.w, .h = prompt_h });
 
-        const note = n.err orelse "Networks you join are saved, and joined again by themselves when they are in range.";
-        u.label(.{ .x = area.x, .y = area.y + area.h - 14, .w = area.w, .h = 14 }, note, .{ .font = u.small_font, .color = if (n.err != null) red else wings.black });
+        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.small_font, .wrap = true, .color = if (n.err != null) red else wings.black });
     }
 
     /// The address, gateway and name servers of a connected device,
@@ -112,18 +140,20 @@ pub const Page = struct {
         var tb: [64]u8 = undefined;
         u.frameBox(r, std.fmt.bufPrint(&tb, "Wired ({s})", .{d.iface}) catch "Wired");
         const state: []const u8 = if (d.connected()) "Connected" else if (d.connecting()) "Connecting\u{2026}" else if (d.state == 20) "Cable unplugged" else "Not connected";
-        const bw = 96;
+        const bw = @max(u.buttonW("Disconnect", 96), u.buttonW("Connect", 96));
         const tw = r.w - 24 - bw - 8;
-        u.label(.{ .x = r.x + 12, .y = r.y + 20, .w = tw, .h = 16 }, state, .{});
+        const top = r.y + frameText(u);
+        u.label(.{ .x = r.x + 12, .y = top, .w = tw, .h = u.lineH() }, state, .{});
         if (d.connected()) {
             var lb: [256]u8 = undefined;
             var line: std.Io.Writer = .fixed(&lb);
             details(n, d, &line);
             var fb: [256]u8 = undefined;
-            u.label(.{ .x = r.x + 12, .y = r.y + 40, .w = tw, .h = 12 }, ui_mod.fit(u.small_font, line.buffered(), tw, &fb), .{ .font = u.small_font, .color = wings.dark_gray });
+            u.label(.{ .x = r.x + 12, .y = top + u.lineH() + 4, .w = tw, .h = u.smallH() }, ui_mod.fit(u.small_font, line.buffered(), tw, &fb), .{ .font = u.small_font, .color = wings.dark_gray });
         }
         const active = d.connected() or d.connecting();
-        const br: Rect = .{ .x = r.x + r.w - 12 - bw, .y = r.y + 24, .w = bw, .h = 24 };
+        const bh = u.buttonH();
+        const br: Rect = .{ .x = r.x + r.w - 12 - bw, .y = top + @divTrunc(u.lineH() + u.smallH() + 2 - bh, 2), .w = bw, .h = bh };
         if (u.button(Ui.id(d.path, 1), br, if (active) "Disconnect" else "Connect", d.state >= 30)) {
             if (active) n.disconnect(d) else n.connectDevice(d);
         }
@@ -134,13 +164,20 @@ pub const Page = struct {
         const n = p.bus;
         u.frameBox(r, "Wi-Fi");
         var on = n.wifi_enabled;
-        if (u.checkBox(Ui.id("nm-wifi", 0), .{ .x = r.x + 12, .y = r.y + 20, .w = 120, .h = 20 }, "Wi-Fi", &on)) n.setWifi(on);
+        const cy = r.y + frameText(u);
+        const check_w = @max(120, u.checkW("Wi-Fi") + 8);
+        if (u.checkBox(Ui.id("nm-wifi", 0), .{ .x = r.x + 12, .y = cy, .w = check_w, .h = u.rowH() }, "Wi-Fi", &on)) n.setWifi(on);
         if (!n.wifi_hardware) {
-            u.label(.{ .x = r.x + 134, .y = r.y + 23, .w = r.w - 146, .h = 16 }, "Turned off by airplane mode or a wireless switch.", .{ .color = red });
+            // Beside the switch, further left when the font is large.
+            const off = "Turned off by airplane mode or a wireless switch.";
+            const ox = @max(r.x + 12 + u.checkW("Wi-Fi") + 12, @min(r.x + 14 + check_w, r.x + r.w - 12 - u.labelW(null, off)));
+            var ob: [256]u8 = undefined;
+            u.label(.{ .x = ox, .y = cy + @divTrunc(u.rowH() - u.lineH(), 2) + 1, .w = r.x + r.w - 12 - ox, .h = u.lineH() }, ui_mod.fit(u.scr.normal_font, off, r.x + r.w - 12 - ox, &ob), .{ .color = red });
         }
+        const sy = cy + u.rowH() + 4;
         if (!n.wifi_enabled or !n.wifi_hardware) {
             p.scanned = false;
-            u.label(.{ .x = r.x + 36, .y = r.y + 44, .w = r.w - 48, .h = 14 }, "Turn Wi-Fi on to see the networks nearby.", .{ .font = u.small_font });
+            u.label(.{ .x = r.x + 36, .y = sy, .w = r.w - 48, .h = u.smallH() }, "Turn Wi-Fi on to see the networks nearby.", .{ .font = u.small_font });
             return;
         }
         if (!p.scanned and d.state >= 30) {
@@ -155,9 +192,10 @@ pub const Page = struct {
             line.print("{s} \u{201c}{s}\u{201d}", .{ if (d.connected()) "Connected to" else "Connecting to", current }) catch {};
             if (d.connected()) details(n, d, &line);
             var fb: [256]u8 = undefined;
-            u.label(.{ .x = r.x + 36, .y = r.y + 44, .w = r.w - 48, .h = 14 }, ui_mod.fit(u.small_font, line.buffered(), r.w - 48, &fb), .{ .font = u.small_font });
+            u.label(.{ .x = r.x + 36, .y = sy, .w = r.w - 48, .h = u.smallH() }, ui_mod.fit(u.small_font, line.buffered(), r.w - 48, &fb), .{ .font = u.small_font });
         }
-        p.networks(app, d, .{ .x = r.x + 12, .y = r.y + 66, .w = r.w - 24, .h = r.h - 66 - 8 }, current);
+        const ly = sy + u.smallH() + 8;
+        p.networks(app, d, .{ .x = r.x + 12, .y = ly, .w = r.w - 24, .h = r.y + r.h - ly - 8 }, current);
     }
 
     /// The networks nearby: names kept in `order`, new ones added, those
@@ -205,9 +243,10 @@ pub const Page = struct {
         p.orderNetworks(current);
         const count = @min(p.order.items.len, max_rows);
         if (count == 0) {
-            u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - 16, 2), .w = inner.w, .h = 16 }, "Looking for networks\u{2026}", .{ .alignment = .center, .color = wings.dark_gray });
+            u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.lineH(), 2), .w = inner.w, .h = u.lineH() }, "Looking for networks\u{2026}", .{ .alignment = .center, .color = wings.dark_gray });
             return;
         }
+        const row_h = rowH(u);
         const visible: usize = @intCast(@max(1, @divTrunc(inner.h, row_h)));
         const max_top = count -| visible;
         var w = inner.w;
@@ -229,14 +268,17 @@ pub const Page = struct {
             const sec = nm.security(ap);
             const y = inner.y + @as(i32, @intCast(k)) * row_h;
             if (k > 0) u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, wings.dark_gray);
-            bars(u, inner.x + 2, y + 8, ap.strength);
-            if (sec != .open) lock(u, inner.x + 23, y + 17);
-            const bw: i32 = 96;
-            const fw: i32 = 70;
-            const tx = inner.x + 36;
-            const text_w = w - 36 - bw - 6 - fw - 8;
+            // The icons, text and buttons centred in the row above its rule.
+            const by = y + @divTrunc(row_h - 6 - 18, 2);
+            bars(u, inner.x + 2, by, ap.strength);
+            if (sec != .open) lock(u, inner.x + 23, by + 9);
+            const bw = @max(u.buttonW("Disconnect", 96), u.buttonW("Connect", 96));
+            const fw = u.buttonW("Forget", 70);
+            const tx = inner.x + 36 + @divTrunc(u.lineH() - 16, 2);
+            const text_w = w - (tx - inner.x) - bw - 6 - fw - 8;
+            const ty = y + 1 + @divTrunc(row_h - 6 - (u.lineH() + 1 + u.smallH()), 2);
             var buf: [256]u8 = undefined;
-            u.label(.{ .x = tx, .y = y + 2, .w = text_w, .h = 16 }, ui_mod.fit(u.scr.normal_font, ssid, text_w, &buf), .{});
+            u.label(.{ .x = tx, .y = ty, .w = text_w, .h = u.lineH() }, ui_mod.fit(u.scr.normal_font, ssid, text_w, &buf), .{});
 
             const in_use = std.mem.eql(u8, ssid, current);
             const joining = if (n.joining) |j| std.mem.eql(u8, j.ssid, ssid) else false;
@@ -255,14 +297,16 @@ pub const Page = struct {
             }) catch {};
             line.print(" \u{00b7} Signal {d}%", .{ap.strength}) catch {};
             var fb: [256]u8 = undefined;
-            u.label(.{ .x = tx, .y = y + 19, .w = text_w, .h = 12 }, ui_mod.fit(u.small_font, line.buffered(), text_w, &fb), .{ .font = u.small_font, .color = wings.dark_gray });
+            u.label(.{ .x = tx, .y = ty + u.lineH() + 1, .w = text_w, .h = u.smallH() }, ui_mod.fit(u.small_font, line.buffered(), text_w, &fb), .{ .font = u.small_font, .color = wings.dark_gray });
 
             const bx = inner.x + w - bw - fw - 6;
-            if (u.button(Ui.id(ap.path, 1), .{ .x = bx, .y = y + 5, .w = bw, .h = 24 }, if (in_use) "Disconnect" else "Connect", !joining)) {
+            const bh = u.buttonH();
+            const bty = y + @divTrunc(row_h - 6 - bh, 2);
+            if (u.button(Ui.id(ap.path, 1), .{ .x = bx, .y = bty, .w = bw, .h = bh }, if (in_use) "Disconnect" else "Connect", !joining)) {
                 if (in_use) n.disconnect(d) else p.connect(app, ssid, sec, saved != null);
             }
             if (saved) |s| {
-                if (u.button(Ui.id(ap.path, 2), .{ .x = bx + bw + 6, .y = y + 5, .w = fw, .h = 24 }, "Forget", true)) n.forget(s);
+                if (u.button(Ui.id(ap.path, 2), .{ .x = bx + bw + 6, .y = bty, .w = fw, .h = bh }, "Forget", true)) n.forget(s);
             }
         }
     }
@@ -305,16 +349,19 @@ pub const Page = struct {
         }
         u.frameBox(r, "Joining a Network");
         var buf: [256]u8 = undefined;
-        const text = std.fmt.bufPrint(&buf, "Type the password for \u{201c}{s}\u{201d}.", .{ssid}) catch "";
-        u.label(.{ .x = r.x + 12, .y = r.y + 22, .w = r.w - 24, .h = 32 }, text, .{ .wrap = true });
-        const by = r.y + r.h - 34;
-        const submitted = u.textField(field_id, &p.password, .{ .x = r.x + 12, .y = by + 1, .w = 200, .h = 22 }) == .submitted;
-        if (u.checkBox(Ui.id("nm-show", 0), .{ .x = r.x + 222, .y = by + 2, .w = 120, .h = 20 }, "Show", &p.show_password))
+        u.label(.{ .x = r.x + 12, .y = r.y + u.frameTop(), .w = r.w - 24, .h = askH(u, r.w, ssid) }, askText(&buf, ssid), .{ .wrap = true });
+        const bh = u.buttonH();
+        const by = r.y + r.h - 10 - bh;
+        const field_w = 200;
+        const submitted = u.textField(field_id, &p.password, .{ .x = r.x + 12, .y = by + @divTrunc(bh - u.fieldH(), 2), .w = field_w, .h = u.fieldH() }) == .submitted;
+        if (u.checkBox(Ui.id("nm-show", 0), .{ .x = r.x + 22 + field_w, .y = by + @divTrunc(bh - u.rowH(), 2), .w = @max(120, u.checkW("Show") + 8), .h = u.rowH() }, "Show", &p.show_password))
             p.password.secure = !p.show_password;
         // A WPA password has 8 to 63 characters (or 64 hex digits).
         const ok = p.password.text.items.len >= 8;
-        const cancel: Rect = .{ .x = r.x + r.w - 12 - 90, .y = by, .w = 90, .h = 24 };
-        if (u.button(Ui.id("nm-join", 0), .{ .x = cancel.x - 6 - 90, .y = by, .w = 90, .h = 24 }, "Join", ok) or (submitted and ok)) {
+        const cw = u.buttonW("Cancel", 90);
+        const jw = u.buttonW("Join", 90);
+        const cancel: Rect = .{ .x = r.x + r.w - 12 - cw, .y = by, .w = cw, .h = bh };
+        if (u.button(Ui.id("nm-join", 0), .{ .x = cancel.x - 6 - jw, .y = by, .w = jw, .h = bh }, "Join", ok) or (submitted and ok)) {
             p.bus.join(ssid, p.password.text.items);
             return p.stopAsking(app);
         }

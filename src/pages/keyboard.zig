@@ -250,90 +250,135 @@ pub const Page = struct {
 
     pub fn pass(p: *Page, app: *App, area: Rect) void {
         const u = &app.ui;
+        const row = u.rowH();
+        const field_h = u.fieldH();
+        const button_h = u.buttonH();
+        const line_h = u.lineH();
+        const small_h = u.smallH();
+        const frame_top = u.frameTop();
 
-        // The layouts in use, and the ones to add.
-        const lr: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = 248 };
-        u.frameBox(lr, "Layouts");
-        const col_w = @divTrunc(lr.w - 36, 2);
-        const ux = lr.x + 12;
+        // The layouts in use, and the ones to add: lists of five rows.
+        const col_w = @divTrunc(area.w - 36, 2);
+        const ux = area.x + 12;
         const ax = ux + col_w + 12;
-        const list_y = lr.y + 22;
-
-        const used: Rect = .{ .x = ux, .y = list_y, .w = col_w, .h = 132 };
-        _ = u.list(Ui.id("kb-used", 0), used, p.layouts.items.len, 20, &p.used_list, p, drawUsed);
-        if (p.layouts.items.len == 0) u.label(.{ .x = used.x + 8, .y = used.y + 8, .w = used.w - 16, .h = 32 }, "None chosen: the system's layout is used.", .{ .font = u.small_font, .wrap = true });
+        const list_y = area.y + frame_top;
+        const used: Rect = .{ .x = ux, .y = list_y, .w = col_w, .h = field_h + 6 + 5 * row + 4 };
         const by = used.y + used.h + 8;
         const bw = @divTrunc(col_w - 8, 3);
+        const add_w = @max(bw + 20, u.buttonW("Add", 0));
+        // Beside Add when the layouts are full, with room below it to wrap.
+        const full_note = "XKB keeps four layouts at most.";
+        const full_x = ax + add_w + 8;
+        const full_w = ax + col_w - full_x;
+        const full_dy = @divTrunc(button_h - small_h, 2) + 1;
+        const full_h = u.wrapH(u.small_font, full_w, full_note);
+        // The key that switches layouts, its pop-up as wide as its choices.
+        const sy = by + @max(button_h + 12, full_dy + full_h + 4);
+        const switch_lw = @max(100, u.labelW(null, option_groups[0].label));
+        const switch_w = @max(col_w - switch_lw - 2, u.popUpW(option_groups[0].names, 0));
+
+        const lr: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = sy + field_h + 28 - area.y };
+        u.frameBox(lr, "Layouts");
+
+        _ = u.list(Ui.id("kb-used", 0), used, p.layouts.items.len, row, &p.used_list, p, drawUsed);
+        const none_note = "None chosen: the system's layout is used.";
+        if (p.layouts.items.len == 0) u.label(.{ .x = used.x + 8, .y = used.y + 8, .w = used.w - 16, .h = @max(32, u.wrapH(u.small_font, used.w - 16, none_note)) }, none_note, .{ .font = u.small_font, .wrap = true });
         const sel = p.used_list.selected;
         const n = p.layouts.items.len;
-        if (u.button(Ui.id("kb-remove", 0), .{ .x = ux, .y = by, .w = bw, .h = 24 }, "Remove", sel != null and sel.? < n)) {
+        // Remove as wide as its label; Up and Down share the rest.
+        const remove_w = u.buttonW("Remove", bw);
+        const move_w = @divTrunc(col_w - 8 - remove_w, 2);
+        if (u.button(Ui.id("kb-remove", 0), .{ .x = ux, .y = by, .w = remove_w, .h = button_h }, "Remove", sel != null and sel.? < n)) {
             gpa.free(p.layouts.orderedRemove(sel.?));
             p.used_list.selected = if (p.layouts.items.len == 0) null else @min(sel.?, p.layouts.items.len - 1);
             p.saveLayouts(app);
         }
-        if (u.button(Ui.id("kb-up", 0), .{ .x = ux + bw + 4, .y = by, .w = bw, .h = 24 }, "Up", sel != null and sel.? > 0 and sel.? < n)) {
+        if (u.button(Ui.id("kb-up", 0), .{ .x = ux + remove_w + 4, .y = by, .w = move_w, .h = button_h }, "Up", sel != null and sel.? > 0 and sel.? < n)) {
             std.mem.swap([]u8, &p.layouts.items[sel.?], &p.layouts.items[sel.? - 1]);
             p.used_list.selected = sel.? - 1;
             p.saveLayouts(app);
         }
-        if (u.button(Ui.id("kb-down", 0), .{ .x = ux + 2 * (bw + 4), .y = by, .w = bw, .h = 24 }, "Down", sel != null and sel.? + 1 < n)) {
+        if (u.button(Ui.id("kb-down", 0), .{ .x = ux + remove_w + move_w + 8, .y = by, .w = move_w, .h = button_h }, "Down", sel != null and sel.? + 1 < n)) {
             std.mem.swap([]u8, &p.layouts.items[sel.?], &p.layouts.items[sel.? + 1]);
             p.used_list.selected = sel.? + 1;
             p.saveLayouts(app);
         }
 
-        if (u.textField(Ui.id("kb-search", 0), &p.search, .{ .x = ax, .y = list_y, .w = col_w, .h = 22 }) == .edited) p.filter();
-        if (p.search.text.items.len == 0 and !p.search.focused) u.label(.{ .x = ax + 6, .y = list_y + 4, .w = col_w - 12, .h = 16 }, "Search layouts", .{ .color = wings.dark_gray, .back = wings.white });
-        const avail: Rect = .{ .x = ax, .y = list_y + 28, .w = col_w, .h = used.h - 28 };
-        const res = u.list(Ui.id("kb-avail", 0), avail, p.shown.items.len, 20, &p.avail_list, p, drawAvail);
+        if (u.textField(Ui.id("kb-search", 0), &p.search, .{ .x = ax, .y = list_y, .w = col_w, .h = field_h }) == .edited) p.filter();
+        if (p.search.text.items.len == 0 and !p.search.focused) u.label(.{ .x = ax + 6, .y = list_y + @divTrunc(field_h - line_h, 2) + 1, .w = col_w - 12, .h = line_h }, "Search layouts", .{ .color = wings.dark_gray, .back = wings.white });
+        const avail: Rect = .{ .x = ax, .y = list_y + field_h + 6, .w = col_w, .h = used.h - field_h - 6 };
+        const res = u.list(Ui.id("kb-avail", 0), avail, p.shown.items.len, row, &p.avail_list, p, drawAvail);
         if (res.double_clicked) p.addSelected(app);
-        if (p.all.items.len == 0) u.label(.{ .x = avail.x + 8, .y = avail.y + 8, .w = avail.w - 16, .h = 32 }, "XKB's list of layouts was not found.", .{ .font = u.small_font, .wrap = true });
+        const missing_note = "XKB's list of layouts was not found.";
+        if (p.all.items.len == 0) u.label(.{ .x = avail.x + 8, .y = avail.y + 8, .w = avail.w - 16, .h = @max(32, u.wrapH(u.small_font, avail.w - 16, missing_note)) }, missing_note, .{ .font = u.small_font, .wrap = true });
         const full = n >= max_layouts;
-        if (u.button(Ui.id("kb-add", 0), .{ .x = ax, .y = by, .w = bw + 20, .h = 24 }, "Add", p.avail_list.selected != null and !full)) p.addSelected(app);
-        if (full) u.label(.{ .x = ax + bw + 28, .y = by + 6, .w = col_w - bw - 28, .h = 14 }, "XKB keeps four layouts at most.", .{ .font = u.small_font });
+        if (u.button(Ui.id("kb-add", 0), .{ .x = ax, .y = by, .w = add_w, .h = button_h }, "Add", p.avail_list.selected != null and !full)) p.addSelected(app);
+        if (full) u.label(.{ .x = full_x, .y = by + full_dy, .w = full_w, .h = full_h }, full_note, .{ .font = u.small_font, .wrap = true });
 
-        // The key that switches layouts.
-        const sy = by + 36;
-        p.optionPopUp(app, 0, ux, sy, col_w);
+        p.optionPopUp(app, 0, ux, sy, switch_lw, switch_w);
 
-        // Special keys and repeat, side by side.
+        // Special keys and repeat, side by side: the keys' frame as wide as
+        // its labels and pop-ups need, the repeat's the rest.
         const top = lr.y + lr.h + 12;
-        const h = area.y + area.h - top - 18;
-        const half = @divTrunc(area.w - 12, 2);
-        const kr: Rect = .{ .x = area.x, .y = top, .w = half, .h = h };
+        const h = area.y + area.h - top - small_h - 4;
+        var key_labels: [option_groups.len][]const u8 = undefined;
+        key_labels[0] = "Num Lock";
+        var key_pop_w = u.popUpW(&num_lock_names, 0);
+        for (1..option_groups.len) |i| {
+            key_labels[i] = option_groups[i].label;
+            key_pop_w = @max(key_pop_w, u.popUpW(option_groups[i].names, 0));
+        }
+        const key_lw = @max(100, u.labelsW(&key_labels));
+        const kr: Rect = .{ .x = area.x, .y = top, .w = @max(@divTrunc(area.w - 12, 2), key_lw + 2 + key_pop_w + 24), .h = h };
         u.frameBox(kr, "Special keys");
-        for (1..option_groups.len) |i| p.optionPopUp(app, i, kr.x + 12, kr.y + 20 + @as(i32, @intCast(i - 1)) * 28, kr.w - 24);
-        const ny = kr.y + 20 + @as(i32, option_groups.len - 1) * 28;
-        u.label(.{ .x = kr.x + 12, .y = ny + 3, .w = 100, .h = 16 }, "Num Lock", .{});
-        if (u.popUp(Ui.id("kb-numlock", 0), .{ .x = kr.x + 114, .y = ny, .w = kr.w - 126, .h = 22 }, &num_lock_names, &p.num_lock, true))
+        const key_w = kr.w - 24 - key_lw - 2;
+        const key_y = kr.y + frame_top - 2;
+        for (1..option_groups.len) |i| p.optionPopUp(app, i, kr.x + 12, key_y + @as(i32, @intCast(i - 1)) * (field_h + 6), key_lw, key_w);
+        const ny = key_y + @as(i32, option_groups.len - 1) * (field_h + 6);
+        u.label(.{ .x = kr.x + 12, .y = ny + @divTrunc(field_h - line_h, 2), .w = key_lw, .h = line_h }, "Num Lock", .{});
+        if (u.popUp(Ui.id("kb-numlock", 0), .{ .x = kr.x + 12 + key_lw + 2, .y = ny, .w = key_w, .h = field_h }, &num_lock_names, &p.num_lock, true))
             p.saved(app.store.write("NumLock", num_lock_values[p.num_lock]));
 
-        const rr: Rect = .{ .x = area.x + half + 12, .y = top, .w = area.w - half - 12, .h = h };
+        const rr: Rect = .{ .x = kr.x + kr.w + 12, .y = top, .w = area.x + area.w - kr.x - kr.w - 12, .h = h };
         u.frameBox(rr, "Key repeat");
         const rx = rr.x + 12;
         const rw = rr.w - 24;
-        if (u.checkBox(Ui.id("kb-repeat", 0), .{ .x = rx, .y = rr.y + 20, .w = rw, .h = 20 }, "Repeat held keys", &p.repeat)) p.saved(app.store.writeBool("KeyRepeat", p.repeat));
+        if (u.checkBox(Ui.id("kb-repeat", 0), .{ .x = rx, .y = rr.y + frame_top - 2, .w = rw, .h = row }, "Repeat held keys", &p.repeat)) p.saved(app.store.writeBool("KeyRepeat", p.repeat));
         var buf: [32]u8 = undefined;
         const rows = [_]struct { label: []const u8, key: []const u8, value: *f32, min: f32, max: f32, unit: []const u8 }{
             .{ .label = "Delay", .key = "KeyRepeatDelay", .value = &p.delay, .min = 100, .max = 2000, .unit = "ms" },
             .{ .label = "Rate", .key = "KeyRepeatRate", .value = &p.rate, .min = 1, .max = 100, .unit = "a second" },
         };
-        for (rows, 0..) |row, i| {
-            const y = rr.y + 46 + @as(i32, @intCast(i)) * 30;
-            u.label(.{ .x = rx, .y = y + 3, .w = 44, .h = 16 }, row.label, .{ .color = if (p.repeat) wings.black else wings.dark_gray });
-            const sr: Rect = .{ .x = rx + 46, .y = y, .w = rw - 46 - 72, .h = 20 };
-            if (u.settingSlider(Ui.id(row.key, 0), sr, row.value, row.min, row.max)) p.saved(app.store.writeInt(row.key, @intFromFloat(@round(row.value.*))));
-            const txt = std.fmt.bufPrint(&buf, "{d} {s}", .{ @as(i32, @intFromFloat(@round(row.value.*))), row.unit }) catch "";
-            u.label(.{ .x = sr.x + sr.w + 6, .y = y + 4, .w = 66, .h = 14 }, txt, .{ .font = u.small_font });
+        const lw = @max(44, u.labelsW(&.{ rows[0].label, rows[1].label }));
+        const value_w = @max(66, u.labelW(u.small_font, "100 a second"), u.labelW(u.small_font, "2000 ms"));
+        // A slider beside its label and value, else below them when they
+        // leave it too little room.
+        const beside = rw - lw - 2 - value_w - 6 >= 100;
+        const slider_h = 20;
+        const pitch = if (beside) @max(30, line_h + 14) else line_h + 2 + slider_h + 10;
+        for (rows, 0..) |r, i| {
+            const y = rr.y + frame_top - 2 + row + 6 + @as(i32, @intCast(i)) * pitch;
+            const color = if (p.repeat) wings.black else wings.dark_gray;
+            const txt = std.fmt.bufPrint(&buf, "{d} {s}", .{ @as(i32, @intFromFloat(@round(r.value.*))), r.unit }) catch "";
+            const sr: Rect = if (beside) .{ .x = rx + lw + 2, .y = y, .w = rw - lw - 2 - value_w - 6, .h = slider_h } else .{ .x = rx, .y = y + line_h + 2, .w = rw, .h = slider_h };
+            if (beside) {
+                u.label(.{ .x = rx, .y = y + 3, .w = lw, .h = line_h }, r.label, .{ .color = color });
+                u.label(.{ .x = sr.x + sr.w + 6, .y = y + 4, .w = value_w, .h = small_h }, txt, .{ .font = u.small_font });
+            } else {
+                u.label(.{ .x = rx, .y = y, .w = lw, .h = line_h }, r.label, .{ .color = color });
+                u.label(.{ .x = rx + rw - value_w, .y = y + line_h - small_h, .w = value_w, .h = small_h }, txt, .{ .font = u.small_font, .alignment = .right });
+            }
+            if (u.settingSlider(Ui.id(r.key, 0), sr, r.value, r.min, r.max)) p.saved(app.store.writeInt(r.key, @intFromFloat(@round(r.value.*))));
         }
 
         const note = if (p.status.len > 0) p.status else "Changes apply at once to every keyboard.";
-        u.label(.{ .x = area.x, .y = area.y + area.h - 14, .w = area.w, .h = 14 }, note, .{ .font = u.small_font, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else wings.black });
+        u.label(.{ .x = area.x, .y = area.y + area.h - small_h, .w = area.w, .h = small_h }, note, .{ .font = u.small_font, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else wings.black });
     }
 
-    /// A pop-up for one of `option_groups`, with "Other" when the option
-    /// set is one the page does not offer.
-    fn optionPopUp(p: *Page, app: *App, i: usize, x: i32, y: i32, w: i32) void {
+    /// A pop-up `w` wide for one of `option_groups`, after its label in a
+    /// column `label_w` wide, with "Other" when the option set is one the
+    /// page does not offer.
+    fn optionPopUp(p: *Page, app: *App, i: usize, x: i32, y: i32, label_w: i32, w: i32) void {
         const u = &app.ui;
         const g = option_groups[i];
         var items: [8][]const u8 = undefined;
@@ -343,8 +388,9 @@ pub const Page = struct {
             items[count] = "Other";
             count += 1;
         }
-        u.label(.{ .x = x, .y = y + 3, .w = 100, .h = 16 }, g.label, .{});
-        if (u.popUp(Ui.id("kb-option", i), .{ .x = x + 102, .y = y, .w = w - 102, .h = 22 }, items[0..count], &p.option_choice[i], true)) {
+        const field_h = u.fieldH();
+        u.label(.{ .x = x, .y = y + @divTrunc(field_h - u.lineH(), 2), .w = label_w, .h = u.lineH() }, g.label, .{});
+        if (u.popUp(Ui.id("kb-option", i), .{ .x = x + label_w + 2, .y = y, .w = w, .h = field_h }, items[0..count], &p.option_choice[i], true)) {
             if (p.option_choice[i] < g.values.len) {
                 setOption(gpa, &p.options, g, g.values[p.option_choice[i]]) catch return;
                 p.saved(writeList(app, "KeyboardOptions", p.options.items));

@@ -147,8 +147,15 @@ pub const Window = struct {
     repeat_rate: i32 = 25,
     repeat_delay: i32 = 600,
 
+    /// The size the window is laid out at, before the zoom.
     width: i32,
     height: i32,
+    /// How much the layout is enlarged on screen, for a font larger than
+    /// it was laid out for (see `setZoom`).
+    zoom: f32 = 1,
+    /// The largest size the compositor said the window should be; zero
+    /// when it said none.
+    bounds: [2]i32 = .{ 0, 0 },
     /// The preferred scale: from fractional-scale (in 120ths), else the
     /// integer preferred buffer scale.
     scale120: u32 = 120,
@@ -193,8 +200,7 @@ pub const Window = struct {
         _ = c.xdg_toplevel_add_listener(w.toplevel.?, &toplevel_listener, w);
         c.xdg_toplevel_set_title(w.toplevel.?, title.ptr);
         c.xdg_toplevel_set_app_id(w.toplevel.?, app_id.ptr);
-        c.xdg_toplevel_set_min_size(w.toplevel.?, width, height);
-        c.xdg_toplevel_set_max_size(w.toplevel.?, width, height);
+        w.setSize();
         if (w.deco_manager) |m| {
             w.decoration = c.zxdg_decoration_manager_v1_get_toplevel_decoration(m, w.toplevel.?);
             c.zxdg_toplevel_decoration_v1_set_mode(w.decoration.?, c.ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
@@ -209,10 +215,58 @@ pub const Window = struct {
         return w;
     }
 
+    /// The scale the layout is drawn at: the output's, times the zoom.
     pub fn scale(w: *const Window) f32 {
-        // Without a viewport only whole scales can be shown.
+        // Without a viewport only whole scales can be shown, unzoomed.
         if (w.viewport == null) return @floatFromInt(@max(1, (w.scale120 + 119) / 120));
-        return @as(f32, @floatFromInt(w.scale120)) / 120;
+        return @as(f32, @floatFromInt(w.scale120)) / 120 * w.zoom;
+    }
+
+    /// The zoom up to `z`, in quarter steps and at least 1, at which the
+    /// window still fits the compositor's bounds; `z` without a viewport
+    /// is 1, as no zoom can be shown.
+    pub fn fitZoom(w: *const Window, z: f32) f32 {
+        if (w.viewport == null) return 1;
+        var fit = z;
+        for ([2]i32{ w.width, w.height }, w.bounds) |size, bound| if (bound > 0) {
+            fit = @min(fit, @floor(@as(f32, @floatFromInt(bound)) / @as(f32, @floatFromInt(size)) * 4) / 4);
+        };
+        return @max(1, fit);
+    }
+
+    /// Enlarges the layout by `z` on screen, growing the window to fit,
+    /// as a larger font needs. Needs a viewport; without one the layout
+    /// is shown as it is.
+    pub fn setZoom(w: *Window, z: f32) void {
+        if (w.viewport == null or z == w.zoom) return;
+        w.zoom = z;
+        w.setSize();
+        w.dirty = true;
+    }
+
+    /// The window's size on screen.
+    fn surfaceSize(w: *const Window) [2]i32 {
+        const z = if (w.viewport == null) 1 else w.zoom;
+        return .{
+            @intFromFloat(@round(@as(f32, @floatFromInt(w.width)) * z)),
+            @intFromFloat(@round(@as(f32, @floatFromInt(w.height)) * z)),
+        };
+    }
+
+    /// Lays the window out at a new size, as for a new font.
+    pub fn resize(w: *Window, width: i32, height: i32) void {
+        if (width == w.width and height == w.height) return;
+        w.width = width;
+        w.height = height;
+        w.setSize();
+        w.dirty = true;
+    }
+
+    /// Fixes the window's size on screen.
+    fn setSize(w: *Window) void {
+        const sz = w.surfaceSize();
+        c.xdg_toplevel_set_min_size(w.toplevel.?, sz[0], sz[1]);
+        c.xdg_toplevel_set_max_size(w.toplevel.?, sz[0], sz[1]);
     }
 
     /// A file descriptor polled with the window's, such as a timerfd or an
@@ -298,7 +352,8 @@ pub const Window = struct {
         const surface = w.surface.?;
         c.wl_surface_attach(surface, buf.wl, 0, 0);
         if (w.viewport) |v| {
-            c.wp_viewport_set_destination(v, w.width, w.height);
+            const sz = w.surfaceSize();
+            c.wp_viewport_set_destination(v, sz[0], sz[1]);
         } else {
             c.wl_surface_set_buffer_scale(surface, @intFromFloat(s));
         }
@@ -396,7 +451,7 @@ pub const Window = struct {
             w.seat = @ptrCast(bind(reg, name, &c.wl_seat_interface, @min(version, 5)));
             _ = c.wl_seat_add_listener(w.seat.?, &seat_listener, w);
         } else if (eql(u8, iface, "xdg_wm_base")) {
-            w.wm_base = @ptrCast(bind(reg, name, &c.xdg_wm_base_interface, 1));
+            w.wm_base = @ptrCast(bind(reg, name, &c.xdg_wm_base_interface, @min(version, 4)));
             _ = c.xdg_wm_base_add_listener(w.wm_base.?, &wm_base_listener, w);
         } else if (eql(u8, iface, "zxdg_decoration_manager_v1")) {
             w.deco_manager = @ptrCast(bind(reg, name, &c.zxdg_decoration_manager_v1_interface, 1));
@@ -434,9 +489,16 @@ pub const Window = struct {
     const toplevel_listener: c.struct_xdg_toplevel_listener = .{
         .configure = onToplevelConfigure,
         .close = onClose,
-        .configure_bounds = null,
+        .configure_bounds = onConfigureBounds,
         .wm_capabilities = null,
     };
+
+    /// The largest size the window should be, such as the screen's
+    /// area less its panels.
+    fn onConfigureBounds(data: ?*anyopaque, _: ?*c.struct_xdg_toplevel, w_: i32, h: i32) callconv(.c) void {
+        const w: *Window = @ptrCast(@alignCast(data));
+        w.bounds = .{ w_, h };
+    }
 
     fn onToplevelConfigure(_: ?*anyopaque, _: ?*c.struct_xdg_toplevel, _: i32, _: i32, _: ?*c.struct_wl_array) callconv(.c) void {}
 
@@ -517,15 +579,16 @@ pub const Window = struct {
         .axis_relative_direction = null,
     };
 
-    fn fixed(v: c.wl_fixed_t) i32 {
-        return @intFromFloat(@floor(c.wl_fixed_to_double(v)));
+    /// A surface coordinate in the layout's, before the zoom.
+    fn fixed(w: *const Window, v: c.wl_fixed_t) i32 {
+        return @intFromFloat(@floor(c.wl_fixed_to_double(v) / w.zoom));
     }
 
     fn onPointerEnter(data: ?*anyopaque, _: ?*c.struct_wl_pointer, serial: u32, _: ?*c.struct_wl_surface, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
         const w: *Window = @ptrCast(@alignCast(data));
         if (w.cursor_device) |d| c.wp_cursor_shape_device_v1_set_shape(d, serial, c.WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT);
-        w.pointer_x = fixed(x);
-        w.pointer_y = fixed(y);
+        w.pointer_x = w.fixed(x);
+        w.pointer_y = w.fixed(y);
         w.send(.{ .motion = .{ .x = w.pointer_x, .y = w.pointer_y } });
     }
 
@@ -536,8 +599,8 @@ pub const Window = struct {
 
     fn onPointerMotion(data: ?*anyopaque, _: ?*c.struct_wl_pointer, _: u32, x: c.wl_fixed_t, y: c.wl_fixed_t) callconv(.c) void {
         const w: *Window = @ptrCast(@alignCast(data));
-        w.pointer_x = fixed(x);
-        w.pointer_y = fixed(y);
+        w.pointer_x = w.fixed(x);
+        w.pointer_y = w.fixed(y);
         w.send(.{ .motion = .{ .x = w.pointer_x, .y = w.pointer_y } });
     }
 

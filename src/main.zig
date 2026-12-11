@@ -30,11 +30,17 @@ const Network = @import("pages/network.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
-pub const width = 760;
-pub const height = 696;
-const sidebar_w = 168;
+/// The window's size at WINGs' default font: the sidebar at its
+/// narrowest, and the page beside it, which keeps its width.
+const base_width = 760;
+const base_height = 696;
+const min_sidebar_w = 168;
+const page_w = base_width - min_sidebar_w;
 const sidebar_back: wings.Rgb = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc };
-const row_h = 52;
+const min_row_h = 52;
+/// The section icons' size, and where the titles start in a row.
+const icon_size = 48;
+const title_x = 64;
 
 const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, apps };
 
@@ -60,6 +66,12 @@ pub const App = struct {
     store: Store,
     lib: *toolkit.font.Library,
     current: Section = .displays,
+    /// The sidebar's width and its rows' height, measured from the
+    /// font (see `layout`), and the window's size that follows.
+    sidebar_w: i32 = min_sidebar_w,
+    row_h: i32 = min_row_h,
+    width: i32 = base_width,
+    height: i32 = base_height,
     /// Each section's icon on the sidebar's gray and on a selected row's
     /// highlight.
     icons: [sections.len][2]*raster.Image,
@@ -75,6 +87,8 @@ pub const App = struct {
     sound: Sound,
     notifications: NotificationsPage,
     lock: Lock,
+    /// GTK's settings, watched to follow a change to the font.
+    gtk: toolkit.gtk_settings.Watcher,
     /// A one-second tick for pages that count down.
     timer_fd: i32,
     ticking: bool = false,
@@ -83,8 +97,43 @@ pub const App = struct {
     wake_fd: i32,
 
     /// The area pages lay themselves out in, below the page title.
-    pub fn pageArea() Rect {
-        return .{ .x = sidebar_w + 20, .y = 56, .w = width - sidebar_w - 40, .h = height - 56 - 16 };
+    pub fn pageArea(app: *const App) Rect {
+        return .{ .x = app.sidebar_w + 20, .y = 56, .w = page_w - 40, .h = app.height - 56 - 16 };
+    }
+
+    /// Sizes the sidebar from its titles in the bold font, as GTK and Qt
+    /// size a list from its rows: wide enough for the widest title beside
+    /// its icon, and rows tall enough for the icon or the title. The page
+    /// keeps its width, so the window grows with the sidebar.
+    fn layout(app: *App) void {
+        const f = app.ui.scr.bold_font;
+        var widest: i32 = 0;
+        for (sections) |s| widest = @max(widest, wings.textWidth(f, s.short orelse s.title));
+        // Row inset 8, title at 64 in the row, 10 after the title, and
+        // the row ends 10 before the sidebar's edge.
+        app.sidebar_w = @max(min_sidebar_w, 8 + title_x + widest + 10 + 10);
+        app.row_h = @max(min_row_h, @as(i32, @intCast(f.height)) + 12);
+        app.width = app.sidebar_w + page_w;
+        app.height = @max(base_height, 12 + @as(i32, @intCast(sections.len)) * (app.row_h + 4) + 8);
+        app.win.resize(app.width, app.height);
+    }
+
+    /// Makes the fonts for the desktop's font and lays the window out for
+    /// them: enlarged as far as the screen allows, the font making up the
+    /// rest (see `wings.FontConfig.zoom`).
+    fn fitFonts(app: *App) !void {
+        const cfg = fontConfig(&app.store);
+        var z = app.win.fitZoom(cfg.zoom());
+        try app.ui.setFonts(app.lib, cfg.atZoom(z));
+        app.layout();
+        // A wider window may no longer fit at that zoom.
+        const fit = app.win.fitZoom(cfg.zoom());
+        if (fit != z) {
+            z = fit;
+            try app.ui.setFonts(app.lib, cfg.atZoom(z));
+            app.layout();
+        }
+        app.win.setZoom(z);
     }
 
     /// Starts or stops the one-second tick.
@@ -103,11 +152,33 @@ pub const App = struct {
         app.win.redraw();
     }
 
+    /// Draws the window in the desktop's font as it is now, as GTK
+    /// programs follow a change to it: the layout is enlarged to fit a
+    /// larger font (see `wings.FontConfig.zoom`).
+    pub fn reloadFonts(app: *App) void {
+        app.fitFonts() catch return;
+        const f = app.ui.scr.normal_font;
+        for ([_]*wings.TextField{ &app.fonts.search, &app.bluetooth.field, &app.network.password, &app.lock.command }) |t| t.setFont(f);
+        // The page shows the font as it is now, its sample at the new zoom.
+        app.fonts.select(app);
+        app.redraw();
+    }
+
+    /// GTK's settings changed, perhaps the font.
+    fn onGtkSettings(ctx: *anyopaque) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        const st = &app.store;
+        if (app.gtk.changed(gpa, st.io, st.env, st.home())) app.reloadFonts();
+    }
+
     fn pass(app: *App) void {
         const u = &app.ui;
         // The sidebar, a shade darker than the page.
+        const sidebar_w = app.sidebar_w;
+        const row_h = app.row_h;
+        const height = app.height;
         u.fill(.{ .w = sidebar_w, .h = height }, sidebar_back);
-        u.fill(.{ .x = sidebar_w, .w = width - sidebar_w, .h = height }, wings.gray);
+        u.fill(.{ .x = sidebar_w, .w = app.width - sidebar_w, .h = height }, wings.gray);
         if (u.painting) {
             wings.line(u.cv(), sidebar_w - 2, 0, sidebar_w - 2, height, wings.shade);
             wings.line(u.cv(), sidebar_w - 1, 0, sidebar_w - 1, height, wings.white);
@@ -124,14 +195,14 @@ pub const App = struct {
                 u.fill(r, wings.selection_back);
                 if (u.painting) wings.rectangle(u.cv(), r.x, r.y, r.w - 1, r.h - 1, wings.selection_edge);
             }
-            u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + @divTrunc(row_h - 48, 2), .w = 48, .h = 48 });
+            u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + @divTrunc(row_h - icon_size, 2), .w = icon_size, .h = icon_size });
             const fh: i32 = @intCast(u.scr.bold_font.height);
-            u.text(u.scr.bold_font, r.x + 64, r.y + @divTrunc(row_h - fh, 2), wings.black, s.short orelse s.title);
+            u.text(u.scr.bold_font, r.x + title_x, r.y + @divTrunc(row_h - fh, 2), wings.black, s.short orelse s.title);
         }
         // The page.
         const title = sections[@backingInt(app.current)].title;
         u.text(u.title_font, sidebar_w + 20, 16, wings.black, title);
-        const area = pageArea();
+        const area = app.pageArea();
         switch (app.current) {
             .displays => app.displays.pass(app, area),
             .background => app.background.pass(app, area),
@@ -233,8 +304,11 @@ fn loadIcon(data: []const u8, back: wings.Rgb) !*raster.Image {
     return img;
 }
 
-/// WINGs' SystemFont, BoldSystemFont and DefaultFontSize from WMGLOBAL.
-fn fontConfig(store: *Store) wings.FontConfig {
+/// The desktop's font from GTK's settings, as GTK and Qt programs draw
+/// with; else WINGs' SystemFont, BoldSystemFont and DefaultFontSize from
+/// WMGLOBAL.
+pub fn fontConfig(store: *Store) wings.FontConfig {
+    if (toolkit.gtk_settings.fontConfig(gpa, store.io, store.env, store.home())) |g| return g;
     var cfg: wings.FontConfig = .{};
     if (store.read("WMGLOBAL", "SystemFont")) |v| {
         defer v.release();
@@ -291,13 +365,16 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.store = Store.init(gpa, init.io, init.environ_map);
     app.lib = try gpa.create(toolkit.font.Library);
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
-    app.ui = try Ui.init(app.lib, fontConfig(&app.store));
+    app.gtk = .init(gpa, init.io, init.environ_map, app.store.home());
     app.current = start;
     for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, sidebar_back), try loadIcon(s.icon, wings.selection_back) };
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
     app.wake_fd = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);
-    app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "WayStep Control Centre", "waystep-control-centre", width, height);
+    app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "WayStep Control Centre", "waystep-control-centre", base_width, base_height);
+    // Made for WINGs' default font, then for the desktop's.
+    app.ui = try Ui.init(app.lib, .{});
+    try app.fitFonts();
     app.displays = Displays.init(app);
     app.background = Background.init(app);
     app.appearance = Appearance.init(app);
@@ -310,7 +387,8 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.sound = Sound.init(app);
     app.notifications = NotificationsPage.init(app);
     app.lock = Lock.init(app);
-    app.win.run(4, .{
+    app.win.run(5, .{
+        .{ .fd = app.gtk.fd, .ready = App.onGtkSettings, .raw = true },
         .{ .fd = app.timer_fd, .ready = App.onTick },
         .{ .fd = app.wake_fd, .ready = App.onWake },
         .{ .fd = app.network.bus.fd, .ready = App.onNetworkManager, .raw = true },

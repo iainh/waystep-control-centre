@@ -143,7 +143,8 @@ pub const Page = struct {
     pub fn pass(p: *Page, app: *App, area: Rect) void {
         const u = &app.ui;
         const o = p.outputs orelse {
-            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = 60 }, "This session does not let programs change the displays (wlr-output-management). Run the control centre inside WayStep.", .{ .wrap = true });
+            const msg = "This session does not let programs change the displays (wlr-output-management). Run the control centre inside WayStep.";
+            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = @max(60, u.wrapH(null, area.w, msg)) }, msg, .{ .wrap = true });
             return;
         };
         if (p.pending.items.len != o.heads.items.len or (o.changed and !p.edited and p.countdown == 0 and p.drag == null)) {
@@ -165,7 +166,7 @@ pub const Page = struct {
             else => {},
         };
         if (o.heads.items.len == 0) {
-            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = 16 }, "No displays.", .{});
+            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = u.lineH() }, "No displays.", .{});
             return;
         }
         p.selected = @min(p.selected, o.heads.items.len - 1);
@@ -268,7 +269,7 @@ pub const Page = struct {
             const fh: i32 = @intCast(u.scr.bold_font.height);
             u.label(.{ .x = b.x + 3, .y = b.y + @divTrunc(b.h - fh, 2), .w = b.w - 6, .h = fh }, h.name, .{ .font = u.scr.bold_font, .alignment = .center, .color = wings.white, .back = if (sel) .{ .r = 0x48, .g = 0x7a, .b = 0xb8 } else .{ .r = 0x50, .g = 0x50, .b = 0x75 } });
         }
-        if (n > 1) u.label(.{ .x = r.x + 6, .y = r.y + r.h - 16, .w = r.w - 12, .h = 14 }, "Drag the displays to arrange them.", .{ .font = u.small_font, .color = wings.white, .back = wings.dark_gray });
+        if (n > 1) u.label(.{ .x = r.x + 6, .y = r.y + r.h - u.smallH() - 2, .w = r.w - 12, .h = u.smallH() }, "Drag the displays to arrange them.", .{ .font = u.small_font, .color = wings.white, .back = wings.dark_gray });
     }
 
     /// Moves display `i` next to the nearest other one so they touch
@@ -363,17 +364,26 @@ pub const Page = struct {
             names.deinit(gpa);
         }
 
+        // The labels in a column as wide as the widest; rows as tall as a
+        // pop-up, as far apart as before.
+        const field_h = u.fieldH();
+        const pitch = field_h + 8;
+        const label_dy = @divTrunc(field_h - u.lineH(), 2);
+        const lx = r.x;
+        const fx = r.x + @max(100, u.labelsW(&.{ "Display", "Resolution", "Refresh rate", "Scale" }) + 6);
+
         // Which display, when there are several.
         var y = r.y;
         if (o.heads.items.len > 1) {
             for (o.heads.items) |hh| names.append(gpa, std.fmt.allocPrint(gpa, "{s}  {s}", .{ hh.name, hh.description }) catch continue) catch {};
             var sel = p.selected;
-            u.label(.{ .x = r.x, .y = y + 3, .w = 80, .h = 16 }, "Display", .{});
-            if (u.popUp(Ui.id("disp-head", 0), .{ .x = r.x + 100, .y = y, .w = r.w - 100, .h = 22 }, names.items, &sel, p.countdown == 0)) p.selected = sel;
-            y += 30;
+            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.lineH() }, "Display", .{});
+            if (u.popUp(Ui.id("disp-head", 0), .{ .x = fx, .y = y, .w = r.x + r.w - fx, .h = field_h }, names.items, &sel, p.countdown == 0)) p.selected = sel;
+            y += pitch;
         } else {
-            u.label(.{ .x = r.x, .y = y + 3, .w = r.w, .h = 16 }, h.description, .{ .font = u.scr.bold_font });
-            y += 30;
+            const bh: i32 = @max(16, @as(i32, @intCast(u.scr.bold_font.height)) + 1);
+            u.label(.{ .x = r.x, .y = y + label_dy, .w = r.w, .h = bh }, h.description, .{ .font = u.scr.bold_font });
+            y += @max(pitch, bh + 8);
         }
         const editable = p.countdown == 0;
 
@@ -383,7 +393,7 @@ pub const Page = struct {
             if (k != p.selected and o2.enabled) break true;
         } else false;
         if (editable and (others_on or !on)) {
-            if (u.checkBox(Ui.id("disp-on", 0), .{ .x = r.x, .y = y, .w = 200, .h = 20 }, "Use this display", &on)) {
+            if (u.checkBox(Ui.id("disp-on", 0), .{ .x = r.x, .y = y, .w = @max(200, u.checkW("Use this display")), .h = u.rowH() }, "Use this display", &on)) {
                 s.enabled = on;
                 if (on) {
                     if (s.mode == null) s.mode = preferredMode(h);
@@ -398,7 +408,7 @@ pub const Page = struct {
                 p.normalize();
                 p.edited = true;
             }
-            y += 28;
+            y += u.rowH() + 8;
         }
 
         // Resolution: each size once.
@@ -427,22 +437,21 @@ pub const Page = struct {
                 size_index = k;
             };
         }
-        const lx = r.x;
-        const fx = r.x + 100;
-        const fw: i32 = 240;
+        // As wide as the longest size, with room for the arrow.
+        const fw = @min(u.popUpW(names.items, 240), r.x + r.w - fx);
         if (s.enabled) {
-            u.label(.{ .x = lx, .y = y + 3, .w = 100, .h = 16 }, "Resolution", .{});
+            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.lineH() }, "Resolution", .{});
             if (sizes.items.len == 0) {
                 const lsz = logicalSize(h, s.*);
                 var buf: [48]u8 = undefined;
-                u.label(.{ .x = fx, .y = y + 3, .w = fw, .h = 16 }, std.fmt.bufPrint(&buf, "{d} \u{d7} {d}", .{ @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[0])) * s.scale))), @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[1])) * s.scale))) }) catch "", .{});
-            } else if (u.popUp(Ui.id("disp-size", 0), .{ .x = fx, .y = y, .w = fw, .h = 22 }, names.items, &size_index, editable)) {
+                u.label(.{ .x = fx, .y = y + label_dy, .w = fw, .h = u.lineH() }, std.fmt.bufPrint(&buf, "{d} \u{d7} {d}", .{ @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[0])) * s.scale))), @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[1])) * s.scale))) }) catch "", .{});
+            } else if (u.popUp(Ui.id("disp-size", 0), .{ .x = fx, .y = y, .w = fw, .h = field_h }, names.items, &size_index, editable)) {
                 const sz = sizes.items[size_index];
                 const old = logicalSize(h, s.*);
                 s.mode = bestMode(h, sz[0], sz[1], if (cur) |m| m.refresh else 0);
                 p.resized(o, p.selected, old);
             }
-            y += 30;
+            y += pitch;
 
             // Refresh rate, for the size chosen.
             for (names.items) |n| gpa.free(n);
@@ -463,12 +472,12 @@ pub const Page = struct {
             }
             // Headless and virtual outputs report no rate.
             if (rates.items.len > 0 and rates.items[0].refresh > 0) {
-                u.label(.{ .x = lx, .y = y + 3, .w = 100, .h = 16 }, "Refresh rate", .{});
-                if (u.popUp(Ui.id("disp-rate", 0), .{ .x = fx, .y = y, .w = fw, .h = 22 }, names.items, &rate_index, editable and rates.items.len > 1)) {
+                u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.lineH() }, "Refresh rate", .{});
+                if (u.popUp(Ui.id("disp-rate", 0), .{ .x = fx, .y = y, .w = fw, .h = field_h }, names.items, &rate_index, editable and rates.items.len > 1)) {
                     s.mode = rates.items[rate_index];
                     p.edited = true;
                 }
-                y += 30;
+                y += pitch;
             }
 
             // Scale: the usual steps, and the current one if it is not one.
@@ -489,32 +498,47 @@ pub const Page = struct {
                 names.append(gpa, std.fmt.allocPrint(gpa, "{d}%", .{@as(i32, @intFromFloat(@round(v * 100)))}) catch continue) catch {};
                 if (@abs(v - s.scale) < 0.001) scale_index = k;
             }
-            u.label(.{ .x = lx, .y = y + 3, .w = 100, .h = 16 }, "Scale", .{});
-            if (u.popUp(Ui.id("disp-scale", 0), .{ .x = fx, .y = y, .w = 100, .h = 22 }, names.items, &scale_index, editable)) {
+            const scale_w = u.popUpW(names.items, 100);
+            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.lineH() }, "Scale", .{});
+            if (u.popUp(Ui.id("disp-scale", 0), .{ .x = fx, .y = y, .w = scale_w, .h = field_h }, names.items, &scale_index, editable)) {
                 const old = logicalSize(h, s.*);
                 s.scale = values.items[scale_index];
                 p.resized(o, p.selected, old);
             }
             const lsz = logicalSize(h, s.*);
             var buf: [64]u8 = undefined;
-            u.label(.{ .x = fx + 110, .y = y + 4, .w = r.w - 210, .h = 14 }, std.fmt.bufPrint(&buf, "Looks like {d} \u{d7} {d}", .{ lsz[0], lsz[1] }) catch "", .{ .font = u.small_font });
-            y += 30;
+            const sx = fx + scale_w + 10;
+            u.label(.{ .x = sx, .y = y + @divTrunc(field_h - u.smallH(), 2), .w = r.x + r.w - sx, .h = u.smallH() }, std.fmt.bufPrint(&buf, "Looks like {d} \u{d7} {d}", .{ lsz[0], lsz[1] }) catch "", .{ .font = u.small_font });
+            y += pitch;
         }
 
         // The buttons, or the question after Apply.
-        const by = r.y + r.h - 26;
+        const bh = @max(26, u.buttonH() + 2);
+        const by = r.y + r.h - bh;
         if (p.countdown > 0) {
             var buf: [96]u8 = undefined;
-            u.label(.{ .x = r.x, .y = by + 4, .w = r.w - 230, .h = 16 }, std.fmt.bufPrint(&buf, "Keep these settings? Going back in {d} s.", .{p.countdown}) catch "", .{ .font = u.scr.bold_font });
-            if (u.button(Ui.id("disp-revert", 0), .{ .x = r.x + r.w - 220, .y = by, .w = 100, .h = 26 }, "Revert", true)) p.revert(app);
-            if (u.button(Ui.id("disp-keep", 0), .{ .x = r.x + r.w - 110, .y = by, .w = 110, .h = 26 }, "Keep Changes", true)) p.keep(app);
+            const keep_w = u.buttonW("Keep Changes", 110);
+            const revert_w = u.buttonW("Revert", 100);
+            const revert_x = r.x + r.w - keep_w - 10 - revert_w;
+            // The question wraps above the buttons when it does not fit
+            // beside them.
+            const q = std.fmt.bufPrint(&buf, "Keep these settings? Going back in {d} s.", .{p.countdown}) catch "";
+            const bold_h: i32 = @max(16, @as(i32, @intCast(u.scr.bold_font.height)) + 1);
+            if (u.labelW(u.scr.bold_font, q) <= revert_x - 10 - r.x)
+                u.label(.{ .x = r.x, .y = by + @divTrunc(bh - bold_h, 2), .w = revert_x - 10 - r.x, .h = bold_h }, q, .{ .font = u.scr.bold_font })
+            else
+                u.label(.{ .x = r.x, .y = by - bold_h - 6, .w = r.w, .h = bold_h }, q, .{ .font = u.scr.bold_font });
+            if (u.button(Ui.id("disp-revert", 0), .{ .x = revert_x, .y = by, .w = revert_w, .h = bh }, "Revert", true)) p.revert(app);
+            if (u.button(Ui.id("disp-keep", 0), .{ .x = r.x + r.w - keep_w, .y = by, .w = keep_w, .h = bh }, "Keep Changes", true)) p.keep(app);
         } else {
-            if (p.status.len > 0) u.label(.{ .x = r.x, .y = by - 20, .w = r.w, .h = 14 }, p.status, .{ .font = u.small_font });
-            if (u.button(Ui.id("disp-reset", 0), .{ .x = r.x + r.w - 200, .y = by, .w = 90, .h = 26 }, "Reset", p.edited)) {
+            if (p.status.len > 0) u.label(.{ .x = r.x, .y = by - u.smallH() - 6, .w = r.w, .h = u.smallH() }, p.status, .{ .font = u.small_font });
+            const apply_w = u.buttonW("Apply", 100);
+            const reset_w = u.buttonW("Reset", 90);
+            if (u.button(Ui.id("disp-reset", 0), .{ .x = r.x + r.w - apply_w - 10 - reset_w, .y = by, .w = reset_w, .h = bh }, "Reset", p.edited)) {
                 readCurrent(o, &p.pending);
                 p.edited = false;
             }
-            if (u.button(Ui.id("disp-apply", 0), .{ .x = r.x + r.w - 100, .y = by, .w = 100, .h = 26 }, "Apply", p.edited)) p.apply(app);
+            if (u.button(Ui.id("disp-apply", 0), .{ .x = r.x + r.w - apply_w, .y = by, .w = apply_w, .h = bh }, "Apply", p.edited)) p.apply(app);
         }
     }
 };

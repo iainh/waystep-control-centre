@@ -94,8 +94,8 @@ fn ignoreWarning(_: []const u8) void {}
 /// the name it shows.
 const IconTheme = struct { dir: []u8, name: []u8 };
 
-/// GTK's settings files, which hold the icon theme; WayStep's file
-/// manager reads them in this order.
+/// GTK's settings files, which hold the icon theme and the font;
+/// WayStep's file manager reads them in this order.
 const gtk_settings = [_][]const u8{ "gtk-4.0", "gtk-3.0" };
 
 /// The key of a "key=value" line, trimmed; null for other lines.
@@ -342,30 +342,36 @@ pub const Page = struct {
     /// files and in GSettings, which GTK programs on Wayland read first
     /// and follow while they run.
     fn saveIconTheme(p: *Page, app: *App) void {
-        const io = app.store.io;
         const theme: ?[]const u8 = if (p.icon_theme == 0) null else p.icon_themes.items[p.icon_theme - 1].dir;
+        setGtk(app, "gtk-icon-theme-name", "icon-theme", theme) catch {
+            p.status = "Could not save the icon theme.";
+        };
+    }
+
+    /// Sets one of GTK's settings, or its default when `value` is null:
+    /// `ini_key` in GTK's settings files and `gsettings_key` of
+    /// org.gnome.desktop.interface in GSettings.
+    pub fn setGtk(app: *App, ini_key: []const u8, gsettings_key: []const u8, value: ?[]const u8) !void {
+        const io = app.store.io;
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         const sa = scratch.allocator();
-        const cfg = configHome(app) catch return;
+        const cfg = try configHome(app);
         defer gpa.free(cfg);
         for (gtk_settings) |sub| {
-            const dir = std.fs.path.join(sa, &.{ cfg, sub }) catch return;
-            const path = std.fs.path.join(sa, &.{ dir, "settings.ini" }) catch return;
+            const dir = try std.fs.path.join(sa, &.{ cfg, sub });
+            const path = try std.fs.path.join(sa, &.{ dir, "settings.ini" });
             const old = std.Io.Dir.cwd().readFileAlloc(io, path, sa, .limited(1 << 20)) catch "";
-            const new = setIniValue(sa, old, "Settings", "gtk-icon-theme-name", theme) catch return;
+            const new = try setIniValue(sa, old, "Settings", ini_key, value);
             if (std.mem.eql(u8, old, new)) continue;
-            apps.write(io, dir, path, new) catch {
-                p.status = "Could not save the icon theme.";
-                return;
-            };
+            try apps.write(io, dir, path, new);
         }
         // Without GSettings (no gsettings program or no GNOME schemas),
         // GTK reads the files.
-        const argv: []const []const u8 = if (theme) |t|
-            &.{ "gsettings", "set", "org.gnome.desktop.interface", "icon-theme", t }
+        const argv: []const []const u8 = if (value) |v|
+            &.{ "gsettings", "set", "org.gnome.desktop.interface", gsettings_key, v }
         else
-            &.{ "gsettings", "reset", "org.gnome.desktop.interface", "icon-theme" };
+            &.{ "gsettings", "reset", "org.gnome.desktop.interface", gsettings_key };
         var child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
         _ = child.wait(io) catch {};
     }
@@ -489,8 +495,17 @@ pub const Page = struct {
 
     pub fn pass(p: *Page, app: *App, area: Rect) void {
         const u = &app.ui;
-        const lr: Rect = .{ .x = area.x, .y = area.y, .w = 220, .h = 300 };
-        const res = u.list(Ui.id("theme-list", 0), lr, p.entries.items.len, 20, &p.list, p, drawRow);
+        const row = u.rowH();
+        const field_h = u.fieldH();
+        const line_h = u.lineH();
+        const small_h = u.smallH();
+        const frame_top = u.frameTop();
+        const keep = "Keep my fonts when changing theme";
+        // What a check box needs beside its text (see `checkW`).
+        const check_text = u.checkW("");
+        // The list narrows to leave the check box beside it one line.
+        const lr: Rect = .{ .x = area.x, .y = area.y, .w = @min(220, area.w - 16 - @max(preview_w, u.textW(null, keep) + check_text)), .h = 300 };
+        const res = u.list(Ui.id("theme-list", 0), lr, p.entries.items.len, row, &p.list, p, drawRow);
         if (res.clicked) if (p.list.selected) |i| {
             p.status = "";
             p.build(app, &p.entries.items[i]);
@@ -504,23 +519,45 @@ pub const Page = struct {
             for (p.preview.images.items) |im| u.image(im.img, .{ .x = pr.x + im.r.x, .y = pr.y + im.r.y, .w = im.r.w, .h = im.r.h });
             for (p.preview.texts.items) |tx| u.text(tx.f, pr.x + tx.x, pr.y + tx.y, tx.col, tx.s);
         }
+        const side_w = area.x + area.w - pr.x;
         const caption = if (p.list.selected) |i| p.entries.items[i].name else "Current look";
-        u.label(.{ .x = pr.x, .y = pr.y + pr.h + 6, .w = pr.w, .h = 16 }, caption, .{ .font = u.scr.bold_font, .alignment = .center });
-        if (u.checkBox(Ui.id("theme-fonts", 0), .{ .x = pr.x, .y = pr.y + pr.h + 34, .w = pr.w, .h = 20 }, "Keep my fonts when changing theme", &p.keep_fonts)) {
+        const cap_y = pr.y + pr.h + 6;
+        u.label(.{ .x = pr.x, .y = cap_y, .w = pr.w, .h = line_h }, caption, .{ .font = u.scr.bold_font, .alignment = .center });
+        // Its text wraps if it must.
+        const check_y = cap_y + line_h + 12;
+        const check_h = @max(row, u.wrapH(null, side_w - check_text + 8, keep) + 5);
+        if (u.checkBox(Ui.id("theme-fonts", 0), .{ .x = pr.x, .y = check_y, .w = side_w, .h = check_h }, keep, &p.keep_fonts)) {
             if (p.list.selected) |i| p.build(app, &p.entries.items[i]);
         }
-        if (p.status.len > 0) u.label(.{ .x = pr.x, .y = pr.y + pr.h + 62, .w = pr.w, .h = 14 }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+        const status_y = check_y + check_h + 8;
+        if (p.status.len > 0) u.label(.{ .x = pr.x, .y = status_y, .w = side_w, .h = small_h }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
 
-        // The windows and the pointer, side by side, and the icons below.
-        const by = lr.y + lr.h + 16;
-        const bh = 124;
-        const half = @divTrunc(area.w - 16, 2);
+        // The windows and the pointer, side by side, the windows' frame as
+        // wide as its labels and pop-ups need; the icons below.
+        const by = @max(lr.y + lr.h, status_y + small_h) + 16;
+        var win_labels: [window_choices.len][]const u8 = undefined;
+        var win_pop_w: i32 = 0;
+        for (window_choices, 0..) |ch, i| {
+            win_labels[i] = ch.label;
+            win_pop_w = u.popUpW(ch.names, win_pop_w);
+        }
+        const win_lw = @max(104, u.labelsW(&win_labels));
+        const half = @max(@divTrunc(area.w - 16, 2), win_lw + 2 + win_pop_w + 24);
+
+        // The pointer's labels, and its note wrapped to the frame.
+        const cr_x = area.x + half + 16;
+        const cr_w = area.x + area.w - cr_x;
+        const ptr_lw = @max(50, u.labelsW(&.{ "Theme", "Size" }));
+        const ptr_note = "Programs already running keep the pointer they loaded.";
+        const ptr_note_h = @max(28, u.wrapH(u.small_font, cr_w - 24, ptr_note));
+        const bh = @max(frame_top + 3 * field_h + 2 * 8 + 20, frame_top + 2 * (field_h + 8) + 2 + ptr_note_h + 8);
+
         const wr: Rect = .{ .x = area.x, .y = by, .w = half, .h = bh };
         u.frameBox(wr, "Windows");
         for (window_choices, 0..) |ch, i| {
-            const y = wr.y + 22 + @as(i32, @intCast(i)) * 30;
-            u.label(.{ .x = wr.x + 12, .y = y + 3, .w = 104, .h = 16 }, ch.label, .{});
-            if (u.popUp(Ui.id("window-style", i), .{ .x = wr.x + 118, .y = y, .w = wr.w - 130, .h = 22 }, ch.names, &p.window_style[i], true)) {
+            const y = wr.y + frame_top + @as(i32, @intCast(i)) * (field_h + 8);
+            u.label(.{ .x = wr.x + 12, .y = y + @divTrunc(field_h - line_h, 2), .w = win_lw, .h = line_h }, ch.label, .{});
+            if (u.popUp(Ui.id("window-style", i), .{ .x = wr.x + 12 + win_lw + 2, .y = y, .w = wr.w - 24 - win_lw - 2, .h = field_h }, ch.names, &p.window_style[i], true)) {
                 app.store.write(ch.key, ch.values[p.window_style[i]]) catch {
                     p.status = "Could not save the window style.";
                 };
@@ -528,42 +565,48 @@ pub const Page = struct {
             }
         }
 
-        const cr: Rect = .{ .x = area.x + half + 16, .y = by, .w = area.w - half - 16, .h = bh };
+        const cr: Rect = .{ .x = cr_x, .y = by, .w = cr_w, .h = bh };
         u.frameBox(cr, "Pointer");
         var names: std.ArrayList([]const u8) = .empty;
         defer names.deinit(gpa);
         names.append(gpa, "Default") catch {};
         for (p.cursor_themes.items) |t| names.append(gpa, t) catch {};
-        const cy = cr.y + 22;
-        u.label(.{ .x = cr.x + 12, .y = cy + 3, .w = 50, .h = 16 }, "Theme", .{});
-        if (u.popUp(Ui.id("cursor-theme", 0), .{ .x = cr.x + 64, .y = cy, .w = cr.w - 76, .h = 22 }, names.items, &p.cursor_theme, true)) {
+        const cy = cr.y + frame_top;
+        const px = cr.x + 12 + ptr_lw + 2;
+        u.label(.{ .x = cr.x + 12, .y = cy + @divTrunc(field_h - line_h, 2), .w = ptr_lw, .h = line_h }, "Theme", .{});
+        if (u.popUp(Ui.id("cursor-theme", 0), .{ .x = px, .y = cy, .w = cr.x + cr.w - 12 - px, .h = field_h }, names.items, &p.cursor_theme, true)) {
             const v = if (p.cursor_theme == 0) "\"\"" else std.fmt.allocPrint(gpa, "\"{s}\"", .{p.cursor_themes.items[p.cursor_theme - 1]}) catch return;
             defer if (p.cursor_theme != 0) gpa.free(v);
             app.store.write("CursorTheme", v) catch {
                 p.status = "Could not save the pointer theme.";
             };
         }
-        u.label(.{ .x = cr.x + 12, .y = cy + 33, .w = 50, .h = 16 }, "Size", .{});
-        if (u.popUp(Ui.id("cursor-size", 0), .{ .x = cr.x + 64, .y = cy + 30, .w = 100, .h = 22 }, &cursor_size_names, &p.cursor_size, true)) {
+        const sy = cy + field_h + 8;
+        const size_w = u.popUpW(&cursor_size_names, 100);
+        u.label(.{ .x = cr.x + 12, .y = sy + @divTrunc(field_h - line_h, 2), .w = ptr_lw, .h = line_h }, "Size", .{});
+        if (u.popUp(Ui.id("cursor-size", 0), .{ .x = px, .y = sy, .w = size_w, .h = field_h }, &cursor_size_names, &p.cursor_size, true)) {
             var buf: [16]u8 = undefined;
             app.store.write("CursorSize", std.fmt.bufPrint(&buf, "{d}", .{cursor_sizes[p.cursor_size]}) catch "0") catch {
                 p.status = "Could not save the pointer size.";
             };
         }
-        u.label(.{ .x = cr.x + 12, .y = cy + 62, .w = cr.w - 24, .h = 28 }, "Programs already running keep the pointer they loaded.", .{ .font = u.small_font, .wrap = true });
+        u.label(.{ .x = cr.x + 12, .y = sy + field_h + 10, .w = cr.w - 24, .h = ptr_note_h }, ptr_note, .{ .font = u.small_font, .wrap = true });
 
-        const ir: Rect = .{ .x = area.x, .y = by + bh + 12, .w = area.w, .h = 84 };
+        const icon_note = "Used by the file manager and GTK programs. Some programs show the new icons only when next started.";
+        const icon_note_h = @max(28, u.wrapH(u.small_font, area.w - 24, icon_note) + 4);
+        const ir: Rect = .{ .x = area.x, .y = by + bh + 12, .w = area.w, .h = frame_top + field_h + 10 + icon_note_h + 2 };
         u.frameBox(ir, "Icons");
         names.clearRetainingCapacity();
         names.append(gpa, "Default") catch {};
         for (p.icon_themes.items) |t| names.append(gpa, t.name) catch {};
-        const iy = ir.y + 22;
-        u.label(.{ .x = ir.x + 12, .y = iy + 3, .w = 50, .h = 16 }, "Theme", .{});
-        if (u.popUp(Ui.id("icon-theme", 0), .{ .x = ir.x + 64, .y = iy, .w = half - 76, .h = 22 }, names.items, &p.icon_theme, true)) {
+        const iy = ir.y + frame_top;
+        const icon_lw = @max(50, u.labelW(null, "Theme"));
+        u.label(.{ .x = ir.x + 12, .y = iy + @divTrunc(field_h - line_h, 2), .w = icon_lw, .h = line_h }, "Theme", .{});
+        if (u.popUp(Ui.id("icon-theme", 0), .{ .x = ir.x + 12 + icon_lw + 2, .y = iy, .w = half - 24 - icon_lw - 2, .h = field_h }, names.items, &p.icon_theme, true)) {
             p.status = "";
             p.saveIconTheme(app);
         }
-        u.label(.{ .x = ir.x + 12, .y = iy + 32, .w = ir.w - 24, .h = 28 }, "Used by the file manager and GTK programs. Some programs show the new icons only when next started.", .{ .font = u.small_font, .wrap = true });
+        u.label(.{ .x = ir.x + 12, .y = iy + field_h + 10, .w = ir.w - 24, .h = icon_note_h }, icon_note, .{ .font = u.small_font, .wrap = true });
     }
 
     fn drawRow(p: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {

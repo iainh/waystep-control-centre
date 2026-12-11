@@ -547,7 +547,7 @@ pub const Page = struct {
         u.relief(.{ .x = pr.x - 8, .y = pr.y - 8, .w = pr.w + 16, .h = pr.h + 16 }, .raised);
         if (p.preview) |img| u.image(img, pr) else if (p.renderer.busy()) u.fill(pr, wings.black) else {
             u.fill(pr, wings.black);
-            u.label(.{ .x = pr.x, .y = pr.y + @divTrunc(pr.h, 2) - 8, .w = pr.w, .h = 16 }, "Cannot show this background", .{ .alignment = .center, .color = wings.white, .back = wings.black });
+            u.label(.{ .x = pr.x, .y = pr.y + @divTrunc(pr.h - u.lineH(), 2), .w = pr.w, .h = u.lineH() }, "Cannot show this background", .{ .alignment = .center, .color = wings.white, .back = wings.black });
         }
         u.relief(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, .sunken);
 
@@ -556,9 +556,10 @@ pub const Page = struct {
         const rx = pr.x + pr.w + 32;
         const rw = area.x + area.w - rx;
         const kinds = [_][]const u8{ "Colour", "Gradient", "Picture" };
+        const pitch = u.rowH() + 4;
         for (kinds, 0..) |name, i| {
             const k: Kind = @enumFromInt(i);
-            const r: Rect = .{ .x = rx, .y = area.y + @as(i32, @intCast(i)) * 24, .w = 110, .h = 20 };
+            const r: Rect = .{ .x = rx, .y = area.y + @as(i32, @intCast(i)) * pitch, .w = @max(110, u.checkW(name)), .h = u.rowH() };
             if (u.radio(Ui.id("bg-kind", i), r, name, !p.foreign and p.spec.kind == k)) {
                 p.spec.kind = k;
                 p.well = 0;
@@ -570,16 +571,24 @@ pub const Page = struct {
                 } else p.save(app);
             }
         }
-        if (p.spec.kind == .image) p.placement(app, .{ .x = rx, .y = area.y + 80, .w = rw, .h = 84 });
+        // The body starts below the preview, or below the placement
+        // when a large font makes it taller.
+        var y0 = pr.y + pr.h + 20;
+        if (p.spec.kind == .image) y0 = @max(y0, p.placement(app, .{ .x = rx, .y = area.y + 3 * pitch + 8, .w = rw, .h = 84 }) + 12);
 
-        const y0 = pr.y + pr.h + 20;
-        const body: Rect = .{ .x = area.x, .y = y0, .w = area.w, .h = area.y + area.h - y0 - 18 };
+        // A note at the foot, wrapped when a large font makes it long.
+        const foreign_note = "The current background was set another way; choose one here to replace it.";
+        var note_h = u.smallH();
+        if (p.foreign) note_h = @max(note_h, u.wrapH(u.small_font, area.w, foreign_note));
+        if (p.status.len > 0) note_h = @max(note_h, u.wrapH(u.small_font, area.w, p.status));
+        const body: Rect = .{ .x = area.x, .y = y0, .w = area.w, .h = area.y + area.h - y0 - note_h - 4 };
         switch (p.spec.kind) {
             .solid, .gradient => p.colours(app, body),
             .image => p.pictures(app, body),
         }
-        if (p.foreign) u.label(.{ .x = area.x, .y = area.y + area.h - 14, .w = area.w, .h = 14 }, "The current background was set another way; choose one here to replace it.", .{ .font = u.small_font });
-        if (p.status.len > 0) u.label(.{ .x = area.x, .y = area.y + area.h - 14, .w = area.w, .h = 14 }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+        const nr: Rect = .{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h };
+        if (p.foreign) u.label(nr, foreign_note, .{ .font = u.small_font, .wrap = true });
+        if (p.status.len > 0) u.label(nr, p.status, .{ .font = u.small_font, .wrap = true, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
     }
 
     /// The colour wells and the palette.
@@ -587,25 +596,29 @@ pub const Page = struct {
         const u = &app.ui;
         const wells: usize = if (p.spec.kind == .gradient) 2 else 1;
         const names = [_][]const u8{ if (wells == 2) "From" else "Colour", "To" };
+        const sh = u.smallH();
         for (0..wells) |i| {
-            const wr: Rect = .{ .x = r.x + @as(i32, @intCast(i)) * 70, .y = r.y + 16, .w = 54, .h = 36 };
-            u.label(.{ .x = wr.x, .y = r.y, .w = 60, .h = 14 }, names[i], .{ .font = u.small_font });
+            const wr: Rect = .{ .x = r.x + @as(i32, @intCast(i)) * 70, .y = r.y + sh + 2, .w = 54, .h = 36 };
+            u.label(.{ .x = wr.x, .y = r.y, .w = @max(60, u.labelW(u.small_font, names[i])), .h = sh }, names[i], .{ .font = u.small_font });
             if (u.colorWell(Ui.id("bg-well", i), wr, p.spec.colors[i], wells == 2 and p.well == i)) p.well = i;
         }
         if (p.spec.kind == .gradient) {
             var dir: usize = @intFromEnum(p.spec.direction);
-            u.label(.{ .x = r.x, .y = r.y + 62, .w = 130, .h = 14 }, "Direction", .{ .font = u.small_font });
-            if (u.popUp(Ui.id("bg-dir", 0), .{ .x = r.x, .y = r.y + 78, .w = 124, .h = 20 }, &direction_names, &dir, true)) {
+            const dy = r.y + sh + 2 + 36 + 10;
+            u.label(.{ .x = r.x, .y = dy, .w = 130, .h = sh }, "Direction", .{ .font = u.small_font });
+            if (u.popUp(Ui.id("bg-dir", 0), .{ .x = r.x, .y = dy + sh + 2, .w = u.popUpW(&direction_names, 124), .h = u.rowH() }, &direction_names, &dir, true)) {
                 p.spec.direction = @enumFromInt(dir);
                 p.save(app);
             }
         }
-        // The palette, 8 x 2 swatches.
-        const px = r.x + 160;
+        // The palette, 8 x 2 swatches, right of the wells and direction,
+        // below its title.
+        const px = r.x + @max(160, u.popUpW(&direction_names, 124) + 36);
         const sw = 34;
-        u.frameBox(.{ .x = px - 8, .y = r.y - 6, .w = 8 * (sw + 4) + 12, .h = 2 * (sw + 4) + 22 }, "Palette");
+        const top = @max(18, u.frameTop() - 4);
+        u.frameBox(.{ .x = px - 8, .y = r.y - 6, .w = 8 * (sw + 4) + 12, .h = 2 * (sw + 4) + top + 4 }, "Palette");
         for (palette, 0..) |col, i| {
-            const sr: Rect = .{ .x = px + @as(i32, @intCast(i % 8)) * (sw + 4), .y = r.y + 12 + @as(i32, @intCast(i / 8)) * (sw + 4), .w = sw, .h = sw };
+            const sr: Rect = .{ .x = px + @as(i32, @intCast(i % 8)) * (sw + 4), .y = r.y - 6 + top + @as(i32, @intCast(i / 8)) * (sw + 4), .w = sw, .h = sw };
             if (u.colorWell(Ui.id("bg-swatch", i), sr, col, false)) {
                 p.spec.colors[p.well] = col;
                 p.save(app);
@@ -613,18 +626,29 @@ pub const Page = struct {
         }
     }
 
-    /// The placement and the fill colour around a picture.
-    fn placement(p: *Page, app: *App, r: Rect) void {
+    /// The placement and the fill colour around a picture. Returns the
+    /// bottom of the note below them.
+    fn placement(p: *Page, app: *App, r: Rect) i32 {
         const u = &app.ui;
+        const sh = u.smallH();
         var pl: usize = @intFromEnum(p.spec.placement);
-        u.label(.{ .x = r.x, .y = r.y, .w = 140, .h = 14 }, "Placement", .{ .font = u.small_font });
-        if (u.popUp(Ui.id("bg-place", 0), .{ .x = r.x, .y = r.y + 16, .w = 140, .h = 20 }, &placement_names, &pl, true)) {
+        const pw = u.popUpW(&placement_names, 140);
+        u.label(.{ .x = r.x, .y = r.y, .w = pw, .h = sh }, "Placement", .{ .font = u.small_font });
+        if (u.popUp(Ui.id("bg-place", 0), .{ .x = r.x, .y = r.y + sh + 2, .w = pw, .h = u.rowH() }, &placement_names, &pl, true)) {
             p.spec.placement = @enumFromInt(pl);
             p.save(app);
         }
-        const wx = r.x + 156;
-        u.label(.{ .x = wx, .y = r.y, .w = 100, .h = 14 }, "Fill colour", .{ .font = u.small_font });
-        if (u.colorWell(Ui.id("bg-imgwell", 0), .{ .x = wx, .y = r.y + 16, .w = 54, .h = 36 }, p.spec.colors[0], false)) {
+        // The fill colour beside the placement, else below it when a
+        // large font leaves no room.
+        const fill_w = @max(54, u.labelW(u.small_font, "Fill colour"));
+        var wx = r.x + @max(156, pw + 16);
+        var wy = r.y;
+        if (wx + fill_w > r.x + r.w) {
+            wx = r.x;
+            wy = r.y + sh + 2 + u.rowH() + 8;
+        }
+        u.label(.{ .x = wx, .y = wy, .w = fill_w, .h = sh }, "Fill colour", .{ .font = u.small_font });
+        if (u.colorWell(Ui.id("bg-imgwell", 0), .{ .x = wx, .y = wy + sh + 2, .w = 54, .h = 36 }, p.spec.colors[0], false)) {
             // Cycle through the palette.
             const cur = for (palette, 0..) |col, i| {
                 if (std.meta.eql(col, p.spec.colors[0])) break i;
@@ -632,11 +656,18 @@ pub const Page = struct {
             p.spec.colors[0] = palette[(cur + 1) % palette.len];
             p.save(app);
         }
-        u.label(.{ .x = r.x, .y = r.y + 58, .w = r.w, .h = 28 }, "The fill colour shows around a picture that does not cover the screen. Click it to change it.", .{ .font = u.small_font, .wrap = true });
+        const note = "The fill colour shows around a picture that does not cover the screen. Click it to change it.";
+        const ny = wy + sh + 2 + 36 + 6;
+        const nh = @max(28, u.wrapH(u.small_font, r.w, note));
+        u.label(.{ .x = r.x, .y = ny, .w = r.w, .h = nh }, note, .{ .font = u.small_font, .wrap = true });
+        return ny + nh;
     }
 
     const cell_w = 124;
-    const cell_h = 89;
+    /// A cell's height: its thumbnail and a line of small print.
+    fn cellH(u: *Ui) i32 {
+        return thumb_h + 5 + u.smallH();
+    }
     const thumb_w = thumbs_mod.width / 2;
     const thumb_h = thumbs_mod.height / 2;
 
@@ -648,27 +679,34 @@ pub const Page = struct {
         defer names.deinit(gpa);
         names.append(gpa, "All pictures") catch {};
         for (p.sources.items) |s| names.append(gpa, s.name) catch {};
-        if (u.popUp(Ui.id("bg-source", 0), .{ .x = r.x, .y = r.y, .w = 196, .h = 22 }, names.items, &p.source, true)) p.filter();
+        const fh = u.fieldH();
+        if (u.popUp(Ui.id("bg-source", 0), .{ .x = r.x, .y = r.y, .w = 196, .h = fh }, names.items, &p.source, true)) p.filter();
 
-        const bw = 112;
+        // The buttons at the right, as wide as the widest, on a row of
+        // their own when a large font leaves no room beside the menu.
+        const bw = @max(u.buttonW("Add Folder...", 112), @max(u.buttonW("Add Picture...", 112), u.buttonW("Remove Folder", 112)));
         const bx = r.x + r.w - 3 * bw - 12;
+        const by = if (bx < r.x + 196 + 8) r.y + fh + 6 else r.y;
         const idle = !p.chooser.busy;
-        if (u.button(Ui.id("bg-add-folder", 0), .{ .x = bx, .y = r.y, .w = bw, .h = 22 }, "Add Folder...", idle)) {
+        if (u.button(Ui.id("bg-add-folder", 0), .{ .x = bx, .y = by, .w = bw, .h = fh }, "Add Folder...", idle)) {
             p.status = "";
             _ = p.chooser.open(.folder);
         }
-        if (u.button(Ui.id("bg-add-picture", 0), .{ .x = bx + bw + 6, .y = r.y, .w = bw, .h = 22 }, "Add Picture...", idle)) {
+        if (u.button(Ui.id("bg-add-picture", 0), .{ .x = bx + bw + 6, .y = by, .w = bw, .h = fh }, "Add Picture...", idle)) {
             p.status = "";
             _ = p.chooser.open(.pictures);
         }
         const folder = if (p.source > 0) p.sources.items[p.source - 1].folder else null;
-        if (u.button(Ui.id("bg-remove", 0), .{ .x = bx + 2 * (bw + 6), .y = r.y, .w = bw, .h = 22 }, "Remove Folder", folder != null)) {
+        if (u.button(Ui.id("bg-remove", 0), .{ .x = bx + 2 * (bw + 6), .y = by, .w = bw, .h = fh }, "Remove Folder", folder != null)) {
             const f = gpa.dupe(u8, folder.?) catch return;
             defer gpa.free(f);
             p.removeFolder(app, f);
         }
 
-        const gr: Rect = .{ .x = r.x, .y = r.y + 30, .w = r.w, .h = r.h - 60 };
+        const fy = r.y + r.h - fh - 2;
+        const gy = by + fh + 8;
+        const gr: Rect = .{ .x = r.x, .y = gy, .w = r.w, .h = fy - 6 - gy };
+        const cell_h = cellH(u);
         if (p.reveal) {
             p.reveal = false;
             const g = Ui.gridShape(gr, p.shown.items.len, cell_w, cell_h);
@@ -679,12 +717,14 @@ pub const Page = struct {
         }
         const res = u.grid(Ui.id("bg-grid", 0), gr, p.shown.items.len, cell_w, cell_h, &p.list, p, drawCell);
         if (res.clicked) if (p.list.selected) |i| p.setImage(app, p.images.items[p.shown.items[i]].path);
+        const empty = "No pictures here. Add a folder or a picture with the buttons above.";
         if (p.shown.items.len == 0)
-            u.label(.{ .x = gr.x + 12, .y = gr.y + 12, .w = gr.w - 24, .h = 32 }, "No pictures here. Add a folder or a picture with the buttons above.", .{ .font = u.small_font, .wrap = true });
+            u.label(.{ .x = gr.x + 12, .y = gr.y + 12, .w = gr.w - 24, .h = @max(32, u.wrapH(u.small_font, gr.w - 24, empty)) }, empty, .{ .font = u.small_font, .wrap = true });
 
-        const fy = r.y + r.h - 24;
-        u.label(.{ .x = r.x, .y = fy + 4, .w = 150, .h = 14 }, "Or type a path (Return):", .{ .font = u.small_font });
-        if (u.textField(Ui.id("bg-path", 0), &p.path_field, .{ .x = r.x + 150, .y = fy, .w = r.w - 150, .h = 22 }) == .submitted) p.submitPath(app);
+        const path_label = "Or type a path (Return):";
+        const lw = @max(150, u.labelW(u.small_font, path_label) + 8);
+        u.label(.{ .x = r.x, .y = fy + @divTrunc(fh - u.smallH(), 2), .w = lw, .h = u.smallH() }, path_label, .{ .font = u.small_font });
+        if (u.textField(Ui.id("bg-path", 0), &p.path_field, .{ .x = r.x + lw, .y = fy, .w = r.w - lw, .h = fh }) == .submitted) p.submitPath(app);
     }
 
     /// A picture's thumbnail, or a placeholder until it is made, with its
@@ -696,7 +736,7 @@ pub const Page = struct {
         u.relief(.{ .x = tr.x - 1, .y = tr.y - 1, .w = tr.w + 2, .h = tr.h + 2 }, .sunken);
         var buf: [256]u8 = undefined;
         const name = ui_mod.fit(u.small_font, e.name, r.w - 8, &buf);
-        u.label(.{ .x = r.x + 4, .y = tr.y + tr.h + 3, .w = r.w - 8, .h = 12 }, name, .{ .font = u.small_font, .alignment = .center, .back = if (selected) wings.selection_back else null });
+        u.label(.{ .x = r.x + 4, .y = tr.y + tr.h + 3, .w = r.w - 8, .h = u.smallH() - 2 }, name, .{ .font = u.small_font, .alignment = .center, .back = if (selected) wings.selection_back else null });
     }
 };
 

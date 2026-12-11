@@ -305,19 +305,35 @@ pub const Page = struct {
 
     pub fn pass(p: *Page, app: *App, area: Rect) void {
         const u = &app.ui;
-        u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = 30 }, "The applications WayStep's menus and Dock open, and that other programs use to open links and files.", .{ .font = u.small_font, .wrap = true });
-        const y0 = area.y + 38;
+        const intro = "The applications WayStep's menus and Dock open, and that other programs use to open links and files.";
+        const intro_h = @max(30, u.wrapH(u.small_font, area.w, intro));
+        u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = intro_h }, intro, .{ .font = u.small_font, .wrap = true });
+        const y0 = area.y + intro_h + 8;
+        // The labels in a column as wide as the widest; the note after the
+        // pop-up as wide as its text, the pop-up narrower if need be.
+        var labels: [roles.len][]const u8 = undefined;
+        for (roles, 0..) |role, i| labels[i] = role.label;
+        const fx = area.x + @max(136, u.labelsW(&labels) + 6);
+        const note_w = u.labelW(u.small_font, "No installed application");
+        const pw = @max(160, @min(260, area.x + area.w - 12 - note_w - fx));
+        const nx = fx + pw + 12;
+        const field_h = u.fieldH();
+        const label_dy = @divTrunc(field_h - u.lineH(), 2);
+        const note_dy = @divTrunc(field_h - u.smallH(), 2);
         for (roles, 0..) |role, i| {
-            const y = y0 + @as(i32, @intCast(i)) * 32;
+            const y = y0 + @as(i32, @intCast(i)) * (field_h + 10);
             const st = &p.states[i];
-            u.label(.{ .x = area.x, .y = y + 3, .w = 130, .h = 16 }, role.label, .{});
-            if (u.popUp(Ui.id("app-role", i), .{ .x = area.x + 136, .y = y, .w = 260, .h = 22 }, st.names.items, &st.sel, st.names.items.len > 1)) p.choose(app, i);
+            u.label(.{ .x = area.x, .y = y + label_dy, .w = fx - 6 - area.x, .h = u.lineH() }, role.label, .{});
+            if (u.popUp(Ui.id("app-role", i), .{ .x = fx, .y = y, .w = pw, .h = field_h }, st.names.items, &st.sel, st.names.items.len > 1)) p.choose(app, i);
             if (st.names.items.len <= 1)
-                u.label(.{ .x = area.x + 408, .y = y + 4, .w = area.w - 408, .h = 14 }, "No installed application", .{ .font = u.small_font, .color = wings.dark_gray })
+                u.label(.{ .x = nx, .y = y + note_dy, .w = area.x + area.w - nx, .h = u.smallH() }, "No installed application", .{ .font = u.small_font, .color = wings.dark_gray })
             else if (st.source) |s|
-                u.label(.{ .x = area.x + 408, .y = y + 4, .w = area.w - 408, .h = 14 }, std.fs.path.basename(s), .{ .font = u.small_font, .color = wings.dark_gray });
+                u.label(.{ .x = nx, .y = y + note_dy, .w = area.x + area.w - nx, .h = u.smallH() }, std.fs.path.basename(s), .{ .font = u.small_font, .color = wings.dark_gray });
         }
-        if (p.status.len > 0) u.label(.{ .x = area.x, .y = area.y + area.h - 14, .w = area.w, .h = 14 }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+        if (p.status.len > 0) {
+            const status_h = u.wrapH(u.small_font, area.w, p.status);
+            u.label(.{ .x = area.x, .y = area.y + area.h - status_h, .w = area.w, .h = status_h }, p.status, .{ .font = u.small_font, .wrap = true, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+        }
     }
 };
 
