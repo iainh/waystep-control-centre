@@ -26,16 +26,17 @@ const NotificationsPage = @import("pages/notifications.zig").Page;
 const Lock = @import("pages/lock.zig").Page;
 const Sound = @import("pages/sound.zig").Page;
 const Bluetooth = @import("pages/bluetooth.zig").Page;
+const Network = @import("pages/network.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
 pub const width = 760;
-pub const height = 640;
+pub const height = 696;
 const sidebar_w = 168;
 const sidebar_back: wings.Rgb = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc };
 const row_h = 52;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, bluetooth, sound, notifications, lock, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, apps };
 
 /// `short` names a section in the sidebar when its title is too wide.
 const sections = [_]struct { section: Section, title: []const u8, icon: []const u8, short: ?[]const u8 = null }{
@@ -45,6 +46,7 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
     .{ .section = .fonts, .title = "Fonts", .icon = @embedFile("icons/fonts.xpm") },
     .{ .section = .keyboard, .title = "Keyboard", .icon = @embedFile("icons/keyboard.xpm") },
     .{ .section = .mouse, .title = "Mouse & Touchpad", .icon = @embedFile("icons/mouse.xpm"), .short = "Mouse" },
+    .{ .section = .network, .title = "Network", .icon = @embedFile("icons/network.xpm") },
     .{ .section = .bluetooth, .title = "Bluetooth", .icon = @embedFile("icons/bluetooth.xpm") },
     .{ .section = .sound, .title = "Sound", .icon = @embedFile("icons/sound.xpm") },
     .{ .section = .notifications, .title = "Notifications", .icon = @embedFile("icons/notifications.xpm") },
@@ -68,6 +70,7 @@ pub const App = struct {
     apps: Apps,
     keyboard: Keyboard,
     mouse: Mouse,
+    network: Network,
     bluetooth: Bluetooth,
     sound: Sound,
     notifications: NotificationsPage,
@@ -136,6 +139,7 @@ pub const App = struct {
             .fonts => app.fonts.pass(app, area),
             .keyboard => app.keyboard.pass(app, area),
             .mouse => app.mouse.pass(app, area),
+            .network => app.network.pass(app, area),
             .bluetooth => app.bluetooth.pass(app, area),
             .sound => app.sound.pass(app, area),
             .notifications => app.notifications.pass(app, area),
@@ -148,6 +152,7 @@ pub const App = struct {
     fn leavePages(app: *App) void {
         app.displays.leave(app);
         app.bluetooth.leave();
+        app.network.leave();
     }
 
     fn paint(ctx: *anyopaque, frame: *Window.Frame) void {
@@ -193,6 +198,14 @@ pub const App = struct {
         const app: *App = @ptrCast(@alignCast(ctx));
         app.background.wake(app);
         app.bluetooth.bus.ready();
+        app.network.bus.ready();
+        app.win.redraw();
+    }
+
+    /// NetworkManager sent something.
+    fn onNetworkManager(ctx: *anyopaque) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.network.bus.ready();
         app.win.redraw();
     }
 
@@ -242,11 +255,11 @@ fn fontConfig(store: *Store) wings.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|bluetooth|sound|notifications|lock|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|apps]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
-        \\mouse and touchpad, Bluetooth, sound, notifications, screen lock
-        \\and default applications.
+        \\mouse and touchpad, network, Bluetooth, sound, notifications,
+        \\screen lock and default applications.
         \\
     , .{});
     return 1;
@@ -292,13 +305,15 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.apps = Apps.init(app);
     app.keyboard = Keyboard.init(app);
     app.mouse = Mouse.init(app);
+    app.network = Network.init(app);
     app.bluetooth = Bluetooth.init(app);
     app.sound = Sound.init(app);
     app.notifications = NotificationsPage.init(app);
     app.lock = Lock.init(app);
-    app.win.run(3, .{
+    app.win.run(4, .{
         .{ .fd = app.timer_fd, .ready = App.onTick },
         .{ .fd = app.wake_fd, .ready = App.onWake },
+        .{ .fd = app.network.bus.fd, .ready = App.onNetworkManager, .raw = true },
         .{ .fd = app.bluetooth.bus.fd, .ready = App.onBluez, .raw = true },
     });
     return 0;
@@ -311,6 +326,7 @@ test {
     _ = @import("pages/apps.zig");
     _ = @import("pages/keyboard.zig");
     _ = @import("bluez.zig");
+    _ = @import("nm.zig");
     _ = @import("thumbs.zig");
     _ = @import("portal.zig");
     _ = @import("preview.zig");
