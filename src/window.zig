@@ -26,7 +26,7 @@ pub const Handler = struct {
     overlay: *const fn (ctx: *anyopaque, frame: *Frame) ?[4]i32,
 };
 
-pub const Mods = struct { shift: bool = false, ctrl: bool = false, alt: bool = false };
+pub const Mods = toolkit.widgets.Mods;
 
 pub const Input = union(enum) {
     motion: struct { x: i32, y: i32 },
@@ -49,12 +49,13 @@ pub const Frame = struct {
     scale: f32,
     pictures: std.ArrayList(Picture) = .empty,
 
-    /// Draws `img` scaled to the logical rectangle, sharp on scaled
-    /// outputs. Takes a reference to `img`.
-    pub fn image(f: *Frame, img: *toolkit.raster.Image, x: i32, y: i32, w: i32, h: i32) void {
+    /// Draws `img` scaled to the logical rectangle of `cv` (the frame's
+    /// canvas or one cut from it), sharp on scaled outputs. Takes a
+    /// reference to `img`.
+    pub fn image(f: *Frame, cv: font.Canvas, img: *toolkit.raster.Image, x: i32, y: i32, w: i32, h: i32) void {
         if (w <= 0 or h <= 0) return;
         if (f.scale == 1) {
-            drawImage(f.cv, img, x, y, w, h);
+            drawImage(cv, img, x, y, w, h);
             return;
         }
         f.pictures.append(gpa, .{ .image = img.retain(), .x = x, .y = y, .w = w, .h = h }) catch {};

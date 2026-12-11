@@ -205,8 +205,8 @@ pub const Page = struct {
         const max_top = n -| visible;
         var w = inner.w;
         if (n > visible) {
-            w -= Ui.scroller_width + 8;
-            u.scroller(Ui.id("bt-scroll", 0), .{ .x = inner.x + inner.w - Ui.scroller_width, .y = inner.y, .w = Ui.scroller_width, .h = @as(i32, @intCast(visible)) * row_h }, &p.top, max_top, visible, n);
+            w -= ui_mod.scroller_width + 8;
+            u.scroller(Ui.id("bt-scroll", 0), .{ .x = inner.x + inner.w - ui_mod.scroller_width, .y = inner.y, .w = ui_mod.scroller_width, .h = @as(i32, @intCast(visible)) * row_h }, &p.top, max_top, visible, n);
         }
         p.top = @min(p.top, max_top);
         if (u.ev == .scroll and inner.contains(u.mx, u.my)) {

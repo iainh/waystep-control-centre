@@ -157,8 +157,8 @@ pub const Page = struct {
         const max_top = items.len -| visible;
         var w = inner.w;
         if (items.len > visible) {
-            w -= Ui.scroller_width + 8;
-            u.scroller(Ui.id("snd-scroll", 0), .{ .x = inner.x + inner.w - Ui.scroller_width, .y = inner.y, .w = Ui.scroller_width, .h = @as(i32, @intCast(visible)) * row_h - 8 }, &p.top, max_top, visible, items.len);
+            w -= ui_mod.scroller_width + 8;
+            u.scroller(Ui.id("snd-scroll", 0), .{ .x = inner.x + inner.w - ui_mod.scroller_width, .y = inner.y, .w = ui_mod.scroller_width, .h = @as(i32, @intCast(visible)) * row_h - 8 }, &p.top, max_top, visible, items.len);
         }
         p.top = @min(p.top, max_top);
 
