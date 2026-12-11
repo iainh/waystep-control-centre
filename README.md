@@ -42,4 +42,7 @@ else in `$XDG_DATA_DIRS/waystep` and the matching `etc/waystep` or
 `/etc/waystep`, so it runs from its build tree beside an installed
 WayStep. `WAYSTEP_PKGDATADIR` and `WAYSTEP_PKGCONFDIR` override both.
 
-Licence: GPL-2.0-or-later, like WayStep. See `COPYING`.
+Its icon, in `data/icons`, is drawn in the style of WayStep's own icons
+and installs into the hicolor theme at 64, 128 and 256 pixels.
+
+Licence: GPL-2.0-or-later, like WayStep, icon included. See `COPYING`.
