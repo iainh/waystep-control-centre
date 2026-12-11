@@ -213,7 +213,7 @@ pub const Page = struct {
         // The sample, on white like a page.
         const sr: Rect = .{ .x = rl.x + rl.w + 16, .y = area.y, .w = area.x + area.w - rl.x - rl.w - 16, .h = rl.h };
         u.fill(sr, wings.white);
-        u.relief(sr, .sunken);
+        if (u.painting) wings.well(u.cv(), sr.x, sr.y, sr.w, sr.h, false);
         const f = p.sample orelse u.scr.normal_font;
         const fh: i32 = @intCast(f.height);
         u.label(.{ .x = sr.x + 8, .y = sr.y + @divTrunc(sr.h - fh, 2), .w = sr.w - 16, .h = fh }, p.role().sample, .{ .font = f, .alignment = .center, .back = wings.white });

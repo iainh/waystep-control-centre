@@ -696,7 +696,7 @@ pub const Page = struct {
         u.relief(.{ .x = tr.x - 1, .y = tr.y - 1, .w = tr.w + 2, .h = tr.h + 2 }, .sunken);
         var buf: [256]u8 = undefined;
         const name = ui_mod.fit(u.small_font, e.name, r.w - 8, &buf);
-        u.label(.{ .x = r.x + 4, .y = tr.y + tr.h + 3, .w = r.w - 8, .h = 12 }, name, .{ .font = u.small_font, .alignment = .center, .back = if (selected) wings.white else wings.gray });
+        u.label(.{ .x = r.x + 4, .y = tr.y + tr.h + 3, .w = r.w - 8, .h = 12 }, name, .{ .font = u.small_font, .alignment = .center, .back = if (selected) wings.selection_back else null });
     }
 };
 

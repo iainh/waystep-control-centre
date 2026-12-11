@@ -32,6 +32,7 @@ const gpa = std.heap.c_allocator;
 pub const width = 760;
 pub const height = 640;
 const sidebar_w = 168;
+const sidebar_back: wings.Rgb = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc };
 const row_h = 52;
 
 const Section = enum { displays, background, appearance, fonts, keyboard, mouse, bluetooth, sound, notifications, lock, apps };
@@ -58,7 +59,7 @@ pub const App = struct {
     lib: *toolkit.font.Library,
     current: Section = .displays,
     /// Each section's icon on the sidebar's gray and on a selected row's
-    /// white.
+    /// highlight.
     icons: [sections.len][2]*raster.Image,
     displays: Displays,
     background: Background,
@@ -102,10 +103,10 @@ pub const App = struct {
     fn pass(app: *App) void {
         const u = &app.ui;
         // The sidebar, a shade darker than the page.
-        u.fill(.{ .w = sidebar_w, .h = height }, .{ .r = 0x9e, .g = 0x9a, .b = 0x9e });
+        u.fill(.{ .w = sidebar_w, .h = height }, sidebar_back);
         u.fill(.{ .x = sidebar_w, .w = width - sidebar_w, .h = height }, wings.gray);
         if (u.painting) {
-            wings.line(u.cv(), sidebar_w - 2, 0, sidebar_w - 2, height, wings.dark_gray);
+            wings.line(u.cv(), sidebar_w - 2, 0, sidebar_w - 2, height, wings.shade);
             wings.line(u.cv(), sidebar_w - 1, 0, sidebar_w - 1, height, wings.white);
         }
         for (sections, 0..) |s, i| {
@@ -117,8 +118,8 @@ pub const App = struct {
             }
             _ = u.released(Ui.id("section", i));
             if (sel) {
-                u.fill(r, wings.white);
-                u.relief(r, .sunken);
+                u.fill(r, wings.selection_back);
+                if (u.painting) wings.rectangle(u.cv(), r.x, r.y, r.w - 1, r.h - 1, wings.selection_edge);
             }
             u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + @divTrunc(row_h - 48, 2), .w = 48, .h = 48 });
             const fh: i32 = @intCast(u.scr.bold_font.height);
@@ -279,7 +280,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
     app.ui = try Ui.init(app.lib, fontConfig(&app.store));
     app.current = start;
-    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, wings.gray), try loadIcon(s.icon, wings.white) };
+    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, sidebar_back), try loadIcon(s.icon, wings.selection_back) };
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
     app.wake_fd = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);

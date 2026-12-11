@@ -1,9 +1,9 @@
 # WayStep Control Centre
 
 `waystep-control-centre` changes WayStep's settings in one window, drawn
-with WayStep's port of Window Maker's WINGs toolkit. Its look follows
-WPrefs; its layout follows GNOME Settings and macOS System Settings, with
-sections in a sidebar and changes applied as they are made.
+with WayStep's toolkit: its port of Window Maker's WINGs, in a look
+borrowed from Haiku. Its layout follows GNOME Settings and macOS System
+Settings, with sections in a sidebar and changes applied as they are made.
 
 | Section | What it sets |
 | --- | --- |
@@ -26,9 +26,10 @@ WayStep applies the change at once.
 ## Building
 
 It builds against a WayStep source tree beside this one (`../waystep`, see
-`build.zig.zon`), whose `src/toolkit.zig` exports the WINGs widgets,
-fonts, raster images, defaults domains and themes. Beyond WayStep's own
-requirements it needs `wayland-client` and `wayland-protocols`.
+`build.zig.zon`), whose `src/toolkit.zig` exports the WINGs widgets and
+the immediate-mode widgets built on them, fonts, raster images, defaults
+domains and themes. Beyond WayStep's own requirements it needs
+`wayland-client` and `wayland-protocols`.
 
 ```sh
 zig build -Doptimize=ReleaseSafe --prefix /usr/local install
