@@ -284,7 +284,9 @@ pub const Page = struct {
 
     /// The icon themes a theme chooser offers: those whose index.theme
     /// lists icon directories and is not hidden, which leaves out cursor
-    /// themes and fallbacks such as hicolor. The one chosen is GTK's
+    /// themes and fallbacks such as hicolor. Adwaita marks itself hidden
+    /// too, so GNOME's settings do not offer it, but it is a full theme
+    /// and GTK's own, so it is offered. The one chosen is GTK's
     /// gtk-icon-theme-name, read as WayStep's file manager reads it.
     fn scanIcons(p: *Page, app: *App) void {
         const io = app.store.io;
@@ -303,7 +305,8 @@ pub const Page = struct {
                 const data = d.readFileAlloc(io, index, gpa, .limited(1 << 20)) catch continue;
                 defer gpa.free(data);
                 if (iniValue(data, "Icon Theme", "Directories") == null) continue;
-                if (iniValue(data, "Icon Theme", "Hidden")) |h| if (std.ascii.eqlIgnoreCase(h, "true")) continue;
+                if (iniValue(data, "Icon Theme", "Hidden")) |h| if (std.ascii.eqlIgnoreCase(h, "true") and
+                    !std.mem.eql(u8, e.name, "Adwaita")) continue;
                 const name = iniValue(data, "Icon Theme", "Name") orelse e.name;
                 const dir = gpa.dupe(u8, e.name) catch continue;
                 p.icon_themes.append(gpa, .{ .dir = dir, .name = gpa.dupe(u8, name) catch dir }) catch {};
