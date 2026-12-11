@@ -322,7 +322,7 @@ pub const Page = struct {
 };
 
 /// Writes `data` to `path` in `dir` through a temporary file.
-fn write(io: Io, dir: []const u8, path: []const u8, data: []const u8) !void {
+pub fn write(io: Io, dir: []const u8, path: []const u8, data: []const u8) !void {
     Io.Dir.cwd().createDirPath(io, dir) catch {};
     var buf: [4096]u8 = undefined;
     const tmp = try std.fmt.bufPrint(&buf, "{s}.tmp", .{path});

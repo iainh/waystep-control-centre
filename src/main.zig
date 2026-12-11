@@ -305,6 +305,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
 }
 
 test {
+    _ = @import("pages/appearance.zig");
     _ = @import("pages/background.zig");
     _ = @import("pages/fonts.zig");
     _ = @import("pages/apps.zig");

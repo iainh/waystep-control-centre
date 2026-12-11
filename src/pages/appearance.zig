@@ -2,7 +2,8 @@
 //! Appearance menu choose it: the theme packs and styles in the Themes
 //! and Styles directories, with a preview WayStep's own theme code draws
 //! (windows, a menu and an icon). Choosing one loads it as
-//! `waystep-setstyle` does. Below it, the pointer's theme and size.
+//! `waystep-setstyle` does. Below it, the pointer's theme and size, and
+//! the icon theme GTK programs and WayStep's file manager use.
 
 const std = @import("std");
 const toolkit = @import("toolkit");
@@ -17,6 +18,7 @@ const Ui = ui_mod.Ui;
 const Rect = ui_mod.Rect;
 const App = @import("../main.zig").App;
 const Store = @import("../store.zig").Store;
+const apps = @import("apps.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -88,6 +90,70 @@ const cursor_size_names = [_][]const u8{ "Default", "24", "32", "48", "64" };
 
 fn ignoreWarning(_: []const u8) void {}
 
+/// An icon theme: its directory's name, which settings name it by, and
+/// the name it shows.
+const IconTheme = struct { dir: []u8, name: []u8 };
+
+/// GTK's settings files, which hold the icon theme; WayStep's file
+/// manager reads them in this order.
+const gtk_settings = [_][]const u8{ "gtk-4.0", "gtk-3.0" };
+
+/// The key of a "key=value" line, trimmed; null for other lines.
+fn keyOf(line: []const u8) ?[]const u8 {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return null;
+    return std.mem.trim(u8, line[0..eq], " \t\r");
+}
+
+/// The value of `key` in `group` of an ini file, such as an icon
+/// theme's index.theme or GTK's settings.ini.
+fn iniValue(data: []const u8, group: []const u8, key: []const u8) ?[]const u8 {
+    var in_group = false;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or line[0] == '#' or line[0] == ';') continue;
+        if (line[0] == '[') {
+            in_group = std.mem.eql(u8, std.mem.trim(u8, line, "[]"), group);
+        } else if (in_group) if (keyOf(line)) |k| if (std.mem.eql(u8, k, key)) {
+            return std.mem.trim(u8, line[std.mem.indexOfScalar(u8, line, '=').? + 1 ..], " \t\"");
+        };
+    }
+    return null;
+}
+
+/// `data`, an ini file, with `key` in `group` set to `value`, or removed
+/// when `value` is null. A new key goes first in its group; the rest of
+/// the file is kept as it is.
+fn setIniValue(alloc: std.mem.Allocator, data: []const u8, group: []const u8, key: []const u8, value: ?[]const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(alloc);
+    var in_group = false;
+    var found = false;
+    var first = true;
+    var lines = std.mem.splitScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        const t = std.mem.trim(u8, line, " \t\r");
+        if (t.len > 0 and t[0] == '[') {
+            in_group = std.mem.eql(u8, std.mem.trim(u8, t, "[]"), group);
+        } else if (in_group and t.len > 0 and t[0] != '#' and t[0] != ';') {
+            if (keyOf(t)) |k| if (std.mem.eql(u8, k, key)) continue;
+        }
+        if (!first) try out.append(alloc, '\n');
+        first = false;
+        try out.appendSlice(alloc, line);
+        if (in_group and !found) {
+            found = true;
+            if (value) |v| try out.print(alloc, "\n{s}={s}", .{ key, v });
+        }
+    }
+    if (!found) if (value) |v| {
+        if (out.items.len > 0 and out.items[out.items.len - 1] != '\n') try out.append(alloc, '\n');
+        if (out.items.len > 0) try out.append(alloc, '\n');
+        try out.print(alloc, "[{s}]\n{s}={s}\n", .{ group, key, v });
+    };
+    return out.toOwnedSlice(alloc);
+}
+
 /// The window settings WPrefs' Appearance and Menu panels set: the key,
 /// its values as WayStep reads them, and their names here.
 const Choice = struct { key: []const u8, label: []const u8, values: []const []const u8, names: []const []const u8, default: usize };
@@ -106,6 +172,10 @@ pub const Page = struct {
     cursor_themes: std.ArrayList([]u8) = .empty,
     cursor_theme: usize = 0,
     cursor_size: usize = 0,
+    icon_themes: std.ArrayList(IconTheme) = .empty,
+    /// The icon theme chosen: 0 for the default, else an index in
+    /// `icon_themes` plus one.
+    icon_theme: usize = 0,
     /// The value chosen of each of `window_choices`.
     window_style: [window_choices.len]usize = undefined,
 
@@ -123,6 +193,7 @@ pub const Page = struct {
         }.lt);
         p.build(app, null);
         p.scanCursors(app);
+        p.scanIcons(app);
         p.readWindow(app);
         return p;
     }
@@ -162,17 +233,21 @@ pub const Page = struct {
         }
     }
 
-    /// The xcursor themes: icon theme directories with a cursors
-    /// directory, where WayStep's cursor code looks for them.
-    fn scanCursors(p: *Page, app: *App) void {
+    /// The directories icon and cursor themes are in, the user's first.
+    fn iconRoots(app: *App) [4][]const u8 {
         const home = app.store.home();
-        const roots = [_][]const u8{
+        return .{
             std.fs.path.join(gpa, &.{ home, ".icons" }) catch "",
             std.fs.path.join(gpa, &.{ home, ".local/share/icons" }) catch "",
             "/usr/local/share/icons",
             "/usr/share/icons",
         };
-        for (roots) |root| {
+    }
+
+    /// The xcursor themes: icon theme directories with a cursors
+    /// directory, where WayStep's cursor code looks for them.
+    fn scanCursors(p: *Page, app: *App) void {
+        for (iconRoots(app)) |root| {
             var d = std.Io.Dir.cwd().openDir(app.store.io, root, .{ .iterate = true }) catch continue;
             defer d.close(app.store.io);
             var it = d.iterate();
@@ -205,6 +280,91 @@ pub const Page = struct {
                 p.cursor_size = i;
             };
         }
+    }
+
+    /// The icon themes a theme chooser offers: those whose index.theme
+    /// lists icon directories and is not hidden, which leaves out cursor
+    /// themes and fallbacks such as hicolor. The one chosen is GTK's
+    /// gtk-icon-theme-name, read as WayStep's file manager reads it.
+    fn scanIcons(p: *Page, app: *App) void {
+        const io = app.store.io;
+        for (iconRoots(app)) |root| {
+            var d = std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true }) catch continue;
+            defer d.close(io);
+            var it = d.iterate();
+            while (it.next(io) catch null) |e| {
+                if (e.kind != .directory and e.kind != .sym_link) continue;
+                const dup = for (p.icon_themes.items) |x| {
+                    if (std.mem.eql(u8, x.dir, e.name)) break true;
+                } else false;
+                if (dup) continue;
+                const index = std.fs.path.join(gpa, &.{ e.name, "index.theme" }) catch continue;
+                defer gpa.free(index);
+                const data = d.readFileAlloc(io, index, gpa, .limited(1 << 20)) catch continue;
+                defer gpa.free(data);
+                if (iniValue(data, "Icon Theme", "Directories") == null) continue;
+                if (iniValue(data, "Icon Theme", "Hidden")) |h| if (std.ascii.eqlIgnoreCase(h, "true")) continue;
+                const name = iniValue(data, "Icon Theme", "Name") orelse e.name;
+                const dir = gpa.dupe(u8, e.name) catch continue;
+                p.icon_themes.append(gpa, .{ .dir = dir, .name = gpa.dupe(u8, name) catch dir }) catch {};
+            }
+        }
+        std.mem.sort(IconTheme, p.icon_themes.items, {}, struct {
+            fn lt(_: void, a: IconTheme, b: IconTheme) bool {
+                return std.ascii.lessThanIgnoreCase(a.name, b.name);
+            }
+        }.lt);
+        const cfg = configHome(app) catch return;
+        defer gpa.free(cfg);
+        for (gtk_settings) |sub| {
+            const path = std.fs.path.join(gpa, &.{ cfg, sub, "settings.ini" }) catch continue;
+            defer gpa.free(path);
+            const data = std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1 << 20)) catch continue;
+            defer gpa.free(data);
+            const cur = iniValue(data, "Settings", "gtk-icon-theme-name") orelse continue;
+            for (p.icon_themes.items, 0..) |t, i| if (std.mem.eql(u8, t.dir, cur)) {
+                p.icon_theme = i + 1;
+            };
+            return;
+        }
+    }
+
+    /// The user's configuration directory.
+    fn configHome(app: *App) ![]u8 {
+        if (app.store.env.get("XDG_CONFIG_HOME")) |d| if (d.len > 0 and d[0] == '/') return gpa.dupe(u8, d);
+        return std.fs.path.join(gpa, &.{ app.store.home(), ".config" });
+    }
+
+    /// Sets the icon theme chosen, or the default, in GTK's settings
+    /// files and in GSettings, which GTK programs on Wayland read first
+    /// and follow while they run.
+    fn saveIconTheme(p: *Page, app: *App) void {
+        const io = app.store.io;
+        const theme: ?[]const u8 = if (p.icon_theme == 0) null else p.icon_themes.items[p.icon_theme - 1].dir;
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        const sa = scratch.allocator();
+        const cfg = configHome(app) catch return;
+        defer gpa.free(cfg);
+        for (gtk_settings) |sub| {
+            const dir = std.fs.path.join(sa, &.{ cfg, sub }) catch return;
+            const path = std.fs.path.join(sa, &.{ dir, "settings.ini" }) catch return;
+            const old = std.Io.Dir.cwd().readFileAlloc(io, path, sa, .limited(1 << 20)) catch "";
+            const new = setIniValue(sa, old, "Settings", "gtk-icon-theme-name", theme) catch return;
+            if (std.mem.eql(u8, old, new)) continue;
+            apps.write(io, dir, path, new) catch {
+                p.status = "Could not save the icon theme.";
+                return;
+            };
+        }
+        // Without GSettings (no gsettings program or no GNOME schemas),
+        // GTK reads the files.
+        const argv: []const []const u8 = if (theme) |t|
+            &.{ "gsettings", "set", "org.gnome.desktop.interface", "icon-theme", t }
+        else
+            &.{ "gsettings", "reset", "org.gnome.desktop.interface", "icon-theme" };
+        var child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch return;
+        _ = child.wait(io) catch {};
     }
 
     /// Builds the preview of `entry` loaded over the current settings, or
@@ -348,9 +508,9 @@ pub const Page = struct {
         }
         if (p.status.len > 0) u.label(.{ .x = pr.x, .y = pr.y + pr.h + 62, .w = pr.w, .h = 14 }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
 
-        // The windows and the pointer, side by side.
+        // The windows and the pointer, side by side, and the icons below.
         const by = lr.y + lr.h + 16;
-        const bh = area.y + area.h - by;
+        const bh = 124;
         const half = @divTrunc(area.w - 16, 2);
         const wr: Rect = .{ .x = area.x, .y = by, .w = half, .h = bh };
         u.frameBox(wr, "Windows");
@@ -388,6 +548,19 @@ pub const Page = struct {
             };
         }
         u.label(.{ .x = cr.x + 12, .y = cy + 62, .w = cr.w - 24, .h = 28 }, "Programs already running keep the pointer they loaded.", .{ .font = u.small_font, .wrap = true });
+
+        const ir: Rect = .{ .x = area.x, .y = by + bh + 12, .w = area.w, .h = 84 };
+        u.frameBox(ir, "Icons");
+        names.clearRetainingCapacity();
+        names.append(gpa, "Default") catch {};
+        for (p.icon_themes.items) |t| names.append(gpa, t.name) catch {};
+        const iy = ir.y + 22;
+        u.label(.{ .x = ir.x + 12, .y = iy + 3, .w = 50, .h = 16 }, "Theme", .{});
+        if (u.popUp(Ui.id("icon-theme", 0), .{ .x = ir.x + 64, .y = iy, .w = half - 76, .h = 22 }, names.items, &p.icon_theme, true)) {
+            p.status = "";
+            p.saveIconTheme(app);
+        }
+        u.label(.{ .x = ir.x + 12, .y = iy + 32, .w = ir.w - 24, .h = 28 }, "Used by the file manager and GTK programs. Some programs show the new icons only when next started.", .{ .font = u.small_font, .wrap = true });
     }
 
     fn drawRow(p: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {
@@ -400,3 +573,40 @@ pub const Page = struct {
         }
     }
 };
+
+test "setting the icon theme keeps the rest of settings.ini" {
+    const t = std.testing;
+    const a = t.allocator;
+    const before =
+        \\[Other]
+        \\gtk-icon-theme-name=other
+        \\
+        \\[Settings]
+        \\gtk-theme-name=Breeze
+        \\gtk-icon-theme-name = breeze
+        \\gtk-font-name=Noto Sans,  10
+        \\
+    ;
+    const after = try setIniValue(a, before, "Settings", "gtk-icon-theme-name", "Papirus");
+    defer a.free(after);
+    try t.expectEqualStrings(
+        \\[Other]
+        \\gtk-icon-theme-name=other
+        \\
+        \\[Settings]
+        \\gtk-icon-theme-name=Papirus
+        \\gtk-theme-name=Breeze
+        \\gtk-font-name=Noto Sans,  10
+        \\
+    , after);
+    try t.expectEqualStrings("Papirus", iniValue(after, "Settings", "gtk-icon-theme-name").?);
+    // The default: the key goes, the group stays.
+    const cleared = try setIniValue(a, after, "Settings", "gtk-icon-theme-name", null);
+    defer a.free(cleared);
+    try t.expect(iniValue(cleared, "Settings", "gtk-icon-theme-name") == null);
+    try t.expectEqualStrings("other", iniValue(cleared, "Other", "gtk-icon-theme-name").?);
+    // A file that does not exist yet.
+    const fresh = try setIniValue(a, "", "Settings", "gtk-icon-theme-name", "breeze");
+    defer a.free(fresh);
+    try t.expectEqualStrings("[Settings]\ngtk-icon-theme-name=breeze\n", fresh);
+}
