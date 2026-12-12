@@ -539,28 +539,129 @@ pub const Page = struct {
         p.save(app);
     }
 
+    const Handle = ui.Layout.Handle;
+
+    /// The placement and the fill colour around a picture: side by side,
+    /// else one above the other when a large font leaves no room.
+    const PlacementItems = struct { either: Handle, label: [2]Handle, pop: [2]Handle, fill_label: [2]Handle, well: [2]Handle, note: Handle };
+
+    const placement_note = "The fill colour shows around a picture that does not cover the screen. Click it to change it.";
+
+    fn addPlacement(l: *ui.Layout, parent: Handle) !PlacementItems {
+        var h: PlacementItems = undefined;
+        h.either = try l.either(parent, .{});
+        const beside = try l.row(h.either, .{ .spacing = .wide });
+        const below = try l.column(h.either, .{});
+        for ([_]Handle{ beside, below }, 0..) |box, k| {
+            const place = try l.column(box, .{ .spacing = .{ .px = 2 } });
+            h.label[k] = try l.label(place, "Placement", .small, .{});
+            h.pop[k] = try l.popUp(place, &placement_names, .{ .min_width = 140 });
+            const fill = try l.column(box, .{ .spacing = .{ .px = 2 } });
+            h.fill_label[k] = try l.label(fill, "Fill colour", .small, .{});
+            h.well[k] = try l.leaf(fill, .fixed(54), .fixed(36), .{ .@"align" = .start });
+        }
+        h.note = try l.wrapLabel(parent, placement_note, .small, .{});
+        return h;
+    }
+
+    /// The colour wells, the gradient's direction and the palette. The
+    /// gradient's are laid out for a colour too, so the palette stays put.
+    const ColourItems = struct { names: [2]Handle, wells: [2]Handle, direction: [2]Handle, palette: Handle, swatches: [palette.len]Handle };
+
+    fn addColours(p: *Page, l: *ui.Layout, parent: Handle) !ColourItems {
+        var h: ColourItems = undefined;
+        const body = try l.row(parent, .{ .spacing = .wide, .@"align" = .start });
+        const left = try l.column(body, .{ .spacing = .wide });
+        const wells_row = try l.row(left, .{ .spacing = .wide, .@"align" = .start });
+        const names = [_][]const u8{ if (p.spec.kind == .gradient) "From" else "Colour", "To" };
+        for (0..2) |i| {
+            const c = try l.column(wells_row, .{ .spacing = .{ .px = 2 } });
+            h.names[i] = try l.label(c, names[i], .small, .{});
+            h.wells[i] = try l.leaf(c, .fixed(54), .fixed(36), .{ .@"align" = .start });
+        }
+        const c = try l.column(left, .{ .spacing = .{ .px = 2 }, .@"align" = .start });
+        h.direction = .{ try l.label(c, "Direction", .small, .{}), try l.popUp(c, &direction_names, .{ .min_width = 124 }) };
+        h.palette = try l.group(body, .{});
+        const g = try l.grid(h.palette, 8, .{ .spacing = .{ .px = 4 } });
+        for (&h.swatches) |*s| s.* = try l.leaf(g, .fixed(34), .fixed(34), .{});
+        return h;
+    }
+
+    /// The source menu and the buttons that add and remove sources,
+    /// beside it or on a row below it; the pictures as thumbnails; and a
+    /// field to type a path in.
+    const PictureItems = struct { either: Handle, source: [2]Handle, buttons: [2][3]Handle, grid: Handle, empty: Handle, path_label: Handle, path: Handle };
+
+    const button_names = [_][]const u8{ "Add Folder...", "Add Picture...", "Remove Folder" };
+    const empty_note = "No pictures here. Add a folder or a picture with the buttons above.";
+    const path_text = "Or type a path (Return):";
+
+    fn addPictures(u: *Ui, l: *ui.Layout, parent: Handle, names: []const []const u8) !PictureItems {
+        var h: PictureItems = undefined;
+        const col = try l.column(parent, .{ .expand = true });
+        h.either = try l.either(col, .{});
+        const beside = try l.row(h.either, .{});
+        const below = try l.column(h.either, .{});
+        const menu_w = 12 * u.theme.metrics.line_height;
+        for ([_]Handle{ beside, below }, 0..) |box, k| {
+            h.source[k] = try l.popUp(box, names, .{ .min_width = menu_w, .max_width = menu_w, .@"align" = .start });
+            if (k == 0) _ = try l.glue(box);
+            const buttons = try l.row(box, .{ .spacing = .half, .homogeneous = true, .@"align" = .start });
+            for (button_names, 0..) |name, i| h.buttons[k][i] = try l.button(buttons, name, .{ .min_width = 112 });
+        }
+        const stack = try l.stack(col, .{ .expand = true });
+        h.grid = try l.leaf(stack, .{}, .{ .min = cellH(u) }, .{});
+        const empty_box = try l.column(stack, .{ .inset = .wide });
+        h.empty = try l.wrapLabel(empty_box, empty_note, .small, .{});
+        const path_row = try l.row(col, .{});
+        h.path_label = try l.label(path_row, path_text, .small, .{});
+        h.path = try l.field(path_row, .{ .expand = true });
+        return h;
+    }
+
     pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
-        // The preview, in a monitor-like frame.
-        const pr: Rect = .{ .x = area.x + 8, .y = area.y + 8, .w = preview_w, .h = preview_h };
-        u.fill(.{ .x = pr.x - 8, .y = pr.y - 8, .w = pr.w + 16, .h = pr.h + 16 }, u.theme.palette.dark_gray);
-        u.relief(.{ .x = pr.x - 8, .y = pr.y - 8, .w = pr.w + 16, .h = pr.h + 16 }, .raised);
+        var l = try u.layout(area, .{ .spacing = .wide });
+
+        // The preview, in a monitor-like frame; beside it, the kind of
+        // background and, for a picture, how it is placed.
+        const top = try l.row(l.root, .{ .spacing = .{ .px = 32 } });
+        const monitor = try l.leaf(top, .fixed(preview_w + 16), .fixed(preview_h + 16), .{ .@"align" = .start });
+        const side = try l.column(top, .{ .expand = true, .spacing = .wide });
+        const radios = try l.column(side, .{ .spacing = .{ .px = 4 } });
+        const kinds = [_][]const u8{ "Colour", "Gradient", "Picture" };
+        var kind_boxes: [kinds.len]Handle = undefined;
+        for (kinds, &kind_boxes) |name, *h| h.* = try l.checkBox(radios, name, .{ .min_width = 110, .@"align" = .start });
+        const place = if (p.spec.kind == .image) try addPlacement(&l, side) else null;
+
+        // The body below: the colours, or the pictures.
+        var source_names: std.ArrayList([]const u8) = .empty;
+        try source_names.append(l.gpa, "All pictures");
+        for (p.sources.items) |s| try source_names.append(l.gpa, s.name);
+        const colour_items = if (p.spec.kind != .image) try p.addColours(&l, l.root) else null;
+        const pics = if (p.spec.kind == .image) try addPictures(u, &l, l.root, source_names.items) else null;
+        if (pics == null) _ = try l.glue(l.root);
+
+        // Notes at the foot, wrapped when a large font makes them long.
+        const foreign_note = "The current background was set another way; choose one here to replace it.";
+        const foreign = if (p.foreign) try l.wrapLabel(l.root, foreign_note, .small, .{}) else null;
+        const status = if (p.status.len > 0) try l.wrapLabel(l.root, p.status, .small, .{}) else null;
+        l.solve();
+
+        // Painted and handled.
+        const mr = l.rect(monitor);
+        const pr: Rect = .{ .x = mr.x + 8, .y = mr.y + 8, .w = preview_w, .h = preview_h };
+        u.fill(mr, u.theme.palette.dark_gray);
+        u.relief(mr, .raised);
         if (p.preview) |img| u.image(img, pr) else if (p.renderer.busy()) u.fill(pr, u.theme.palette.black) else {
             u.fill(pr, u.theme.palette.black);
             u.label(.{ .x = pr.x, .y = pr.y + @divTrunc(pr.h - u.theme.metrics.line_height, 2), .w = pr.w, .h = u.theme.metrics.line_height }, "Cannot show this background", .{ .alignment = .center, .color = u.theme.palette.white, .back = u.theme.palette.black });
         }
         u.relief(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, .sunken);
 
-        // Beside it, the kind of background and, for a picture, how it
-        // is placed.
-        const rx = pr.x + pr.w + 32;
-        const rw = area.x + area.w - rx;
-        const kinds = [_][]const u8{ "Colour", "Gradient", "Picture" };
-        const pitch = u.theme.metrics.row_height + 4;
         for (kinds, 0..) |name, i| {
             const k: Kind = @fromBackingInt(@intCast(i));
-            const r: Rect = .{ .x = rx, .y = area.y + @as(i32, @intCast(i)) * pitch, .w = @max(110, u.checkWidth(name)), .h = u.theme.metrics.row_height };
-            if (u.radio(Id.of("bg-kind", i), r, name, !p.foreign and p.spec.kind == k)) {
+            if (u.radio(Id.of("bg-kind", i), l.rect(kind_boxes[i]), name, !p.foreign and p.spec.kind == k)) {
                 p.spec.kind = k;
                 p.well = 0;
                 if (k == .image) {
@@ -571,84 +672,54 @@ pub const Page = struct {
                 } else p.save(app);
             }
         }
-        // The body starts below the preview, or below the placement
-        // when a large font makes it taller.
-        var y0 = pr.y + pr.h + 20;
-        if (p.spec.kind == .image) y0 = @max(y0, try p.placement(app, .{ .x = rx, .y = area.y + 3 * pitch + 8, .w = rw, .h = 84 }) + 12);
+        // The kind may have just changed: the rest follows on the next
+        // pass, laid out for it.
+        if (place) |h| if (p.spec.kind == .image) try p.placement(app, &l, h);
+        if (colour_items) |h| if (p.spec.kind != .image) try p.colours(app, &l, h);
+        if (pics) |h| if (p.spec.kind == .image) try p.pictures(app, &l, h, source_names.items);
 
-        // A note at the foot, wrapped when a large font makes it long.
-        const foreign_note = "The current background was set another way; choose one here to replace it.";
-        var note_h = u.theme.metrics.small_height;
-        if (p.foreign) note_h = @max(note_h, u.wrapHeight(u.theme.small, area.w, foreign_note));
-        if (p.status.len > 0) note_h = @max(note_h, u.wrapHeight(u.theme.small, area.w, p.status));
-        const body: Rect = .{ .x = area.x, .y = y0, .w = area.w, .h = area.y + area.h - y0 - note_h - 4 };
-        switch (p.spec.kind) {
-            .solid, .gradient => try p.colours(app, body),
-            .image => try p.pictures(app, body),
-        }
-        const nr: Rect = .{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h };
-        if (p.foreign) u.label(nr, foreign_note, .{ .font = u.theme.small, .wrap = true });
-        if (p.status.len > 0) u.label(nr, p.status, .{ .font = u.theme.small, .wrap = true, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+        if (foreign) |h| u.label(l.rect(h), foreign_note, .{ .font = u.theme.small, .wrap = true });
+        if (status) |h| u.label(l.rect(h), p.status, .{ .font = u.theme.small, .wrap = true, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
     }
 
     /// The colour wells and the palette.
-    fn colours(p: *Page, app: *App, r: Rect) !void {
+    fn colours(p: *Page, app: *App, l: *const ui.Layout, h: ColourItems) !void {
         const u = &app.ui;
         const wells: usize = if (p.spec.kind == .gradient) 2 else 1;
         const names = [_][]const u8{ if (wells == 2) "From" else "Colour", "To" };
-        const sh = u.theme.metrics.small_height;
         for (0..wells) |i| {
-            const wr: Rect = .{ .x = r.x + @as(i32, @intCast(i)) * 70, .y = r.y + sh + 2, .w = 54, .h = 36 };
-            u.label(.{ .x = wr.x, .y = r.y, .w = @max(60, u.labelWidth(u.theme.small, names[i])), .h = sh }, names[i], .{ .font = u.theme.small });
-            if (u.colorWell(Id.of("bg-well", i), wr, p.spec.colors[i], .{ .selected = wells == 2 and p.well == i })) p.well = i;
+            u.label(l.rect(h.names[i]), names[i], .{ .font = u.theme.small });
+            if (u.colorWell(Id.of("bg-well", i), l.rect(h.wells[i]), p.spec.colors[i], .{ .selected = wells == 2 and p.well == i })) p.well = i;
         }
         if (p.spec.kind == .gradient) {
             var dir: usize = @backingInt(p.spec.direction);
-            const dy = r.y + sh + 2 + 36 + 10;
-            u.label(.{ .x = r.x, .y = dy, .w = 130, .h = sh }, "Direction", .{ .font = u.theme.small });
-            if (try u.popUp(Id.of("bg-dir", 0), .{ .x = r.x, .y = dy + sh + 2, .w = u.popUpWidth(&direction_names, 124), .h = u.theme.metrics.row_height }, &dir, .{ .items = &direction_names })) {
+            u.label(l.rect(h.direction[0]), "Direction", .{ .font = u.theme.small });
+            if (try u.popUp(Id.of("bg-dir", 0), l.rect(h.direction[1]), &dir, .{ .items = &direction_names })) {
                 p.spec.direction = @fromBackingInt(@intCast(dir));
                 p.save(app);
             }
         }
-        // The palette, 8 x 2 swatches, right of the wells and direction,
-        // below its title.
-        const px = r.x + @max(160, u.popUpWidth(&direction_names, 124) + 36);
-        const sw = 34;
-        const top = @max(18, u.theme.metrics.frame_top - 4);
-        u.frameBox(.{ .x = px - 8, .y = r.y - 6, .w = 8 * (sw + 4) + 12, .h = 2 * (sw + 4) + top + 4 }, "Palette");
+        u.frameBox(l.rect(h.palette), "Palette");
         for (palette, 0..) |col, i| {
-            const sr: Rect = .{ .x = px + @as(i32, @intCast(i % 8)) * (sw + 4), .y = r.y - 6 + top + @as(i32, @intCast(i / 8)) * (sw + 4), .w = sw, .h = sw };
-            if (u.colorWell(Id.of("bg-swatch", i), sr, col, .{ .selected = false })) {
+            if (u.colorWell(Id.of("bg-swatch", i), l.rect(h.swatches[i]), col, .{ .selected = false })) {
                 p.spec.colors[p.well] = col;
                 p.save(app);
             }
         }
     }
 
-    /// The placement and the fill colour around a picture. Returns the
-    /// bottom of the note below them.
-    fn placement(p: *Page, app: *App, r: Rect) !i32 {
+    /// The placement and the fill colour around a picture.
+    fn placement(p: *Page, app: *App, l: *const ui.Layout, h: PlacementItems) !void {
         const u = &app.ui;
-        const sh = u.theme.metrics.small_height;
+        const k = l.chosen(h.either);
         var pl: usize = @backingInt(p.spec.placement);
-        const pw = u.popUpWidth(&placement_names, 140);
-        u.label(.{ .x = r.x, .y = r.y, .w = pw, .h = sh }, "Placement", .{ .font = u.theme.small });
-        if (try u.popUp(Id.of("bg-place", 0), .{ .x = r.x, .y = r.y + sh + 2, .w = pw, .h = u.theme.metrics.row_height }, &pl, .{ .items = &placement_names })) {
+        u.label(l.rect(h.label[k]), "Placement", .{ .font = u.theme.small });
+        if (try u.popUp(Id.of("bg-place", 0), l.rect(h.pop[k]), &pl, .{ .items = &placement_names })) {
             p.spec.placement = @fromBackingInt(@intCast(pl));
             p.save(app);
         }
-        // The fill colour beside the placement, else below it when a
-        // large font leaves no room.
-        const fill_w = @max(54, u.labelWidth(u.theme.small, "Fill colour"));
-        var wx = r.x + @max(156, pw + 16);
-        var wy = r.y;
-        if (wx + fill_w > r.x + r.w) {
-            wx = r.x;
-            wy = r.y + sh + 2 + u.theme.metrics.row_height + 8;
-        }
-        u.label(.{ .x = wx, .y = wy, .w = fill_w, .h = sh }, "Fill colour", .{ .font = u.theme.small });
-        if (u.colorWell(Id.of("bg-imgwell", 0), .{ .x = wx, .y = wy + sh + 2, .w = 54, .h = 36 }, p.spec.colors[0], .{ .selected = false })) {
+        u.label(l.rect(h.fill_label[k]), "Fill colour", .{ .font = u.theme.small });
+        if (u.colorWell(Id.of("bg-imgwell", 0), l.rect(h.well[k]), p.spec.colors[0], .{ .selected = false })) {
             // Cycle through the palette.
             const cur = for (palette, 0..) |col, i| {
                 if (std.meta.eql(col, p.spec.colors[0])) break i;
@@ -656,11 +727,7 @@ pub const Page = struct {
             p.spec.colors[0] = palette[(cur + 1) % palette.len];
             p.save(app);
         }
-        const note = "The fill colour shows around a picture that does not cover the screen. Click it to change it.";
-        const ny = wy + sh + 2 + 36 + 6;
-        const nh = @max(28, u.wrapHeight(u.theme.small, r.w, note));
-        u.label(.{ .x = r.x, .y = ny, .w = r.w, .h = nh }, note, .{ .font = u.theme.small, .wrap = true });
-        return ny + nh;
+        u.label(l.rect(h.note), placement_note, .{ .font = u.theme.small, .wrap = true });
     }
 
     const cell_w = 124;
@@ -673,39 +740,27 @@ pub const Page = struct {
 
     /// The source menu, the buttons that add and remove sources, the
     /// pictures as thumbnails, and a field to type a path in.
-    fn pictures(p: *Page, app: *App, r: Rect) !void {
+    fn pictures(p: *Page, app: *App, l: *const ui.Layout, h: PictureItems, names: []const []const u8) !void {
         const u = &app.ui;
-        var names: std.ArrayList([]const u8) = .empty;
-        defer names.deinit(gpa);
-        names.append(gpa, "All pictures") catch {};
-        for (p.sources.items) |s| names.append(gpa, s.name) catch {};
-        const fh = u.theme.metrics.field_height;
-        if (try u.popUp(Id.of("bg-source", 0), .{ .x = r.x, .y = r.y, .w = 196, .h = fh }, &p.source, .{ .items = names.items })) p.filter();
-
-        // The buttons at the right, as wide as the widest, on a row of
-        // their own when a large font leaves no room beside the menu.
-        const bw = @max(u.buttonWidth("Add Folder...", 112), @max(u.buttonWidth("Add Picture...", 112), u.buttonWidth("Remove Folder", 112)));
-        const bx = r.x + r.w - 3 * bw - 12;
-        const by = if (bx < r.x + 196 + 8) r.y + fh + 6 else r.y;
+        const k = l.chosen(h.either);
+        if (try u.popUp(Id.of("bg-source", 0), l.rect(h.source[k]), &p.source, .{ .items = names })) p.filter();
         const idle = !p.chooser.busy;
-        if (u.button(Id.of("bg-add-folder", 0), .{ .x = bx, .y = by, .w = bw, .h = fh }, "Add Folder...", .{ .enabled = idle })) {
+        if (u.button(Id.of("bg-add-folder", 0), l.rect(h.buttons[k][0]), button_names[0], .{ .enabled = idle })) {
             p.status = "";
             _ = p.chooser.open(.folder);
         }
-        if (u.button(Id.of("bg-add-picture", 0), .{ .x = bx + bw + 6, .y = by, .w = bw, .h = fh }, "Add Picture...", .{ .enabled = idle })) {
+        if (u.button(Id.of("bg-add-picture", 0), l.rect(h.buttons[k][1]), button_names[1], .{ .enabled = idle })) {
             p.status = "";
             _ = p.chooser.open(.pictures);
         }
         const folder = if (p.source > 0) p.sources.items[p.source - 1].folder else null;
-        if (u.button(Id.of("bg-remove", 0), .{ .x = bx + 2 * (bw + 6), .y = by, .w = bw, .h = fh }, "Remove Folder", .{ .enabled = folder != null })) {
+        if (u.button(Id.of("bg-remove", 0), l.rect(h.buttons[k][2]), button_names[2], .{ .enabled = folder != null })) {
             const f = gpa.dupe(u8, folder.?) catch return;
             defer gpa.free(f);
             p.removeFolder(app, f);
         }
 
-        const fy = r.y + r.h - fh - 2;
-        const gy = by + fh + 8;
-        const gr: Rect = .{ .x = r.x, .y = gy, .w = r.w, .h = fy - 6 - gy };
+        const gr = l.rect(h.grid);
         const cell_h = cellH(u);
         if (p.reveal) {
             p.reveal = false;
@@ -717,14 +772,10 @@ pub const Page = struct {
         }
         const res = u.grid(Id.of("bg-grid", 0), gr, p.shown.items.len, &p.list, Ui.delegate(p, drawCell), .{ .cell_width = cell_w, .cell_height = cell_h });
         if (res.clicked) if (p.list.selected) |i| p.setImage(app, p.images.items[p.shown.items[i]].path);
-        const empty = "No pictures here. Add a folder or a picture with the buttons above.";
-        if (p.shown.items.len == 0)
-            u.label(.{ .x = gr.x + 12, .y = gr.y + 12, .w = gr.w - 24, .h = @max(32, u.wrapHeight(u.theme.small, gr.w - 24, empty)) }, empty, .{ .font = u.theme.small, .wrap = true });
+        if (p.shown.items.len == 0) u.label(l.rect(h.empty), empty_note, .{ .font = u.theme.small, .wrap = true });
 
-        const path_label = "Or type a path (Return):";
-        const lw = @max(150, u.labelWidth(u.theme.small, path_label) + 8);
-        u.label(.{ .x = r.x, .y = fy + @divTrunc(fh - u.theme.metrics.small_height, 2), .w = lw, .h = u.theme.metrics.small_height }, path_label, .{ .font = u.theme.small });
-        if (try u.textField(Id.of("bg-path", 0), &p.path_field, .{ .x = r.x + lw, .y = fy, .w = r.w - lw, .h = fh }, .{}) == .submitted) p.submitPath(app);
+        u.label(l.rect(h.path_label), path_text, .{ .font = u.theme.small });
+        if (try u.textField(Id.of("bg-path", 0), &p.path_field, l.rect(h.path), .{}) == .submitted) p.submitPath(app);
     }
 
     /// A picture's thumbnail, or a placeholder until it is made, with its
