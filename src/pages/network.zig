@@ -211,7 +211,7 @@ pub const Page = struct {
             u.label(sr, "Turn Wi-Fi on to see the networks nearby.", .{ .font = u.theme.small });
             return;
         }
-        if (!p.scanned and d.state >= 30) {
+        if (!p.scanned and d.state >= 30 and !u.measuring) {
             n.scan();
             p.scanned = true;
         }

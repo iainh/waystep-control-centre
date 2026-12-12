@@ -35,7 +35,7 @@ const gpa = std.heap.c_allocator;
 const base_width = 760;
 const base_height = 696;
 const min_sidebar_w = 168;
-const page_w = base_width - min_sidebar_w;
+const base_page_w = base_width - min_sidebar_w;
 const sidebar_back: ui.Color = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc };
 const min_row_h = 52;
 /// The section icons' size, and where the titles start in a row.
@@ -72,6 +72,11 @@ pub const App = struct {
     row_h: i32 = min_row_h,
     width: i32 = base_width,
     height: i32 = base_height,
+    /// The page's width beside the sidebar: as at WINGs' default font,
+    /// or wider for a page that needs more at a larger one.
+    page_w: i32 = base_page_w,
+    /// The pages exist, so they can be measured.
+    ready: bool = false,
     /// Each section's icon on the sidebar's gray and on a selected row's
     /// highlight.
     icons: [sections.len][2]*raster.Image,
@@ -98,13 +103,14 @@ pub const App = struct {
 
     /// The area pages lay themselves out in, below the page title.
     pub fn pageArea(app: *const App) Rect {
-        return .{ .x = app.sidebar_w + 20, .y = 56, .w = page_w - 40, .h = app.height - 56 - 16 };
+        return .{ .x = app.sidebar_w + 20, .y = 56, .w = app.page_w - 40, .h = app.height - 56 - 16 };
     }
 
     /// Sizes the sidebar from its titles in the bold font, as GTK and Qt
     /// size a list from its rows: wide enough for the widest title beside
     /// its icon, and rows tall enough for the icon or the title. The page
-    /// keeps its width, so the window grows with the sidebar.
+    /// keeps its width unless one of the pages needs more, so the window
+    /// grows with the sidebar and the widest page.
     fn layout(app: *App) void {
         const f = app.ui.theme.fonts.bold;
         var widest: i32 = 0;
@@ -113,9 +119,26 @@ pub const App = struct {
         // the row ends 10 before the sidebar's edge.
         app.sidebar_w = @max(min_sidebar_w, 8 + title_x + widest + 10 + 10);
         app.row_h = @max(min_row_h, @as(i32, @intCast(f.height)) + 12);
-        app.width = app.sidebar_w + page_w;
+        app.page_w = @max(base_page_w, app.widestPage() + 40);
+        app.width = app.sidebar_w + app.page_w;
         app.height = @max(base_height, 12 + @as(i32, @intCast(sections.len)) * (app.row_h + 4) + 8);
         app.win.resize(app.width, app.height);
+    }
+
+    /// The narrowest any page can be laid out without squeezing its
+    /// controls, measured by a pass that paints nothing, as GTK sizes a
+    /// window from its contents' minimum size.
+    fn widestPage(app: *App) i32 {
+        if (!app.ready) return 0;
+        const area = app.pageArea();
+        var widest: i32 = 0;
+        for (sections) |s| {
+            app.ui.beginMeasure();
+            app.passPage(s.section, area) catch {};
+            app.ui.end();
+            widest = @max(widest, app.ui.widths.min);
+        }
+        return widest;
     }
 
     /// Makes the fonts for the desktop's font and lays the window out for
@@ -201,7 +224,11 @@ pub const App = struct {
         const title = sections[@backingInt(app.current)].title;
         u.text(u.theme.title, sidebar_w + 20, 16, u.theme.palette.black, title);
         const area = app.pageArea();
-        switch (app.current) {
+        try app.passPage(app.current, area);
+    }
+
+    fn passPage(app: *App, section: Section, area: Rect) !void {
+        switch (section) {
             .displays => try app.displays.pass(app, area),
             .background => try app.background.pass(app, area),
             .appearance => try app.appearance.pass(app, area),
@@ -383,6 +410,9 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.sound = Sound.init(app);
     app.notifications = NotificationsPage.init(app);
     app.lock = Lock.init(app);
+    // Laid out again, now the pages can say how wide they need to be.
+    app.ready = true;
+    try app.fitFonts();
     app.win.run(5, .{
         .{ .fd = app.gtk.fd, .ready = App.onGtkSettings, .raw = true },
         .{ .fd = app.timer_fd, .ready = App.onTick },

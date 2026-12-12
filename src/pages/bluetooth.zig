@@ -243,7 +243,7 @@ pub const Page = struct {
             var vis = a.discoverable;
             if (u.checkBox(Id.of("bt-visible", 0), l.rect(h), vis_text, &vis))
                 b.setDiscoverable(a.path, vis);
-            if (!p.searching) {
+            if (!p.searching and !u.measuring) {
                 b.discover(a.path, true);
                 p.searching = true;
             }
