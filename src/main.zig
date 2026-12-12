@@ -77,6 +77,10 @@ pub const App = struct {
     page_w: i32 = base_page_w,
     /// The pages exist, so they can be measured.
     ready: bool = false,
+    /// How tall the current page needs to be, measured before each
+    /// paint, and how far it is scrolled when the window is shorter.
+    page_h: i32 = 0,
+    page_top: usize = 0,
     /// Each section's icon on the sidebar's gray and on a selected row's
     /// highlight.
     icons: [sections.len][2]*raster.Image,
@@ -128,6 +132,25 @@ pub const App = struct {
     /// The narrowest any page can be laid out without squeezing its
     /// controls, measured by a pass that paints nothing, as GTK sizes a
     /// window from its contents' minimum size.
+    /// How tall the current page must be in the page area: measured at
+    /// its width, and again beside a scroller when it does not fit.
+    fn pageHeight(app: *App) i32 {
+        var area = app.pageArea();
+        var h = app.measurePage(area);
+        if (h > area.h) {
+            area.w -= ui.scroller_width + 4;
+            h = app.measurePage(area);
+        }
+        return h;
+    }
+
+    fn measurePage(app: *App, area: Rect) i32 {
+        app.ui.beginMeasure();
+        app.passPage(app.current, area) catch {};
+        app.ui.end();
+        return app.ui.measured.height.min;
+    }
+
     fn widestPage(app: *App) i32 {
         if (!app.ready) return 0;
         const area = app.pageArea();
@@ -136,7 +159,7 @@ pub const App = struct {
             app.ui.beginMeasure();
             app.passPage(s.section, area) catch {};
             app.ui.end();
-            widest = @max(widest, app.ui.widths.min);
+            widest = @max(widest, app.ui.measured.width.min);
         }
         return widest;
     }
@@ -210,6 +233,7 @@ pub const App = struct {
             if (u.pressIn(Id.of("section", i), r) != null and !sel) {
                 app.current = s.section;
                 app.leavePages();
+                app.page_top = 0;
             }
             _ = u.released(Id.of("section", i));
             if (sel) {
@@ -223,8 +247,10 @@ pub const App = struct {
         // The page.
         const title = sections[@backingInt(app.current)].title;
         u.text(u.theme.title, sidebar_w + 20, 16, u.theme.palette.black, title);
-        const area = app.pageArea();
-        try app.passPage(app.current, area);
+        // The page, scrolling when the window is too short for it.
+        const s = u.beginScroll(Id.of("page", 0), app.pageArea(), app.page_h, &app.page_top);
+        defer u.endScroll(s);
+        try app.passPage(app.current, s.content);
     }
 
     fn passPage(app: *App, section: Section, area: Rect) !void {
@@ -253,6 +279,8 @@ pub const App = struct {
 
     fn paint(ctx: *anyopaque, p: *ui.Paint) void {
         const app: *App = @ptrCast(@alignCast(ctx));
+        // Input between paints is handled at the height painted.
+        app.page_h = app.pageHeight();
         app.ui.begin(.none, p.surface());
         app.pass() catch |e| std.log.err("drawing the window: {t}", .{e});
         app.ui.end();
@@ -393,6 +421,10 @@ fn run(init: std.process.Init, start: Section) !u8 {
     for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, sidebar_back), try loadIcon(s.icon, ui.Palette.default.selection) };
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
+    app.ready = false;
+    app.page_w = base_page_w;
+    app.page_h = 0;
+    app.page_top = 0;
     app.wake_fd = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);
     app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "WayStep Control Centre", "waystep-control-centre", base_width, base_height);
     // Made for WINGs' default font, then for the desktop's.
