@@ -495,69 +495,81 @@ pub const Page = struct {
 
     pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
-        const row = u.theme.metrics.row_height;
-        const field_h = u.theme.metrics.field_height;
-        const line_h = u.theme.metrics.line_height;
-        const small_h = u.theme.metrics.small_height;
-        const frame_top = u.theme.metrics.frame_top;
+        const line = u.theme.metrics.line_height;
+        var l = try u.layout(area, .{ .spacing = .wide });
+
+        // The themes beside the preview, its caption and what changing
+        // theme keeps; the list takes the room the page has left.
+        const top = try l.row(l.root, .{ .spacing = .wide, .expand = true });
+        const theme_list = try l.list(top, 10, .{ .expand = true });
+        const side = try l.column(top, .{});
+        // The preview inside its black border.
+        const preview = try l.leaf(side, .fixed(preview_w + 2), .fixed(preview_h + 2), .{ .@"align" = .start });
+        const caption = if (p.list.selected) |i| p.entries.items[i].name else "Current look";
+        const caption_label = try l.label(side, caption, .bold, .{ .min_width = 0 });
+        _ = try l.space(side, 0);
         const keep = "Keep my fonts when changing theme";
-        // What a check box needs beside its text (see `checkW`).
-        const check_text = u.checkWidth("");
-        // The list narrows to leave the check box beside it one line.
-        const lr: Rect = .{ .x = area.x, .y = area.y, .w = @min(220, area.w - 16 - @max(preview_w, u.textWidth(null, keep) + check_text)), .h = 300 };
-        const res = u.list(Id.of("theme-list", 0), lr, p.entries.items.len, &p.list, Ui.delegate(p, drawRow), .{ .row_height = row });
+        const keep_check = try l.checkBox(side, keep, .{});
+        const status = if (p.status.len > 0) try l.label(side, p.status, .small, .{ .min_width = 0 }) else null;
+
+        // The windows and the pointer, side by side; the icons below.
+        const halves = try l.grid(l.root, 2, .{ .homogeneous = true, .spacing = .wide });
+        const windows = try l.group(halves, .{});
+        const win_form = try l.form(windows, .{});
+        var win_rows: [window_choices.len]ui.Layout.FormRow = undefined;
+        var win_pops: [window_choices.len]ui.Layout.Handle = undefined;
+        for (window_choices, 0..) |ch, i| {
+            win_rows[i] = try l.formRow(win_form, ch.label);
+            win_pops[i] = try l.popUp(win_rows[i].row, ch.names, .{ .expand = true });
+        }
+
+        var cursor_names: std.ArrayList([]const u8) = .empty;
+        try cursor_names.append(l.gpa, "Default");
+        for (p.cursor_themes.items) |t| try cursor_names.append(l.gpa, t);
+        const pointer = try l.group(halves, .{});
+        const ptr_form = try l.form(pointer, .{});
+        const ptr_theme = try l.formRow(ptr_form, "Theme");
+        const ptr_theme_pop = try l.popUp(ptr_theme.row, cursor_names.items, .{ .expand = true, .min_width = 6 * line });
+        const ptr_size = try l.formRow(ptr_form, "Size");
+        const ptr_size_pop = try l.popUp(ptr_size.row, &cursor_size_names, .{ .min_width = 100 });
+        const ptr_note = "Programs already running keep the pointer they loaded.";
+        const ptr_note_label = try l.wrapLabel(pointer, ptr_note, .small, .{});
+
+        var icon_names: std.ArrayList([]const u8) = .empty;
+        try icon_names.append(l.gpa, "Default");
+        for (p.icon_themes.items) |t| try icon_names.append(l.gpa, t.name);
+        const icons = try l.group(l.root, .{});
+        const icon_form = try l.form(icons, .{});
+        const icon_theme = try l.formRow(icon_form, "Theme");
+        const icon_pop = try l.popUp(icon_theme.row, icon_names.items, .{ .expand = true, .min_width = 6 * line, .max_width = 12 * line });
+        const icon_note = "Used by the file manager and GTK programs. Some programs show the new icons only when next started.";
+        const icon_note_label = try l.wrapLabel(icons, icon_note, .small, .{});
+        l.solve();
+
+        // Painted and handled.
+        const res = u.list(Id.of("theme-list", 0), l.rect(theme_list), p.entries.items.len, &p.list, Ui.delegate(p, drawRow), .{});
         if (res.clicked) if (p.list.selected) |i| {
             p.status = "";
             p.build(app, &p.entries.items[i]);
             p.apply(app, &p.entries.items[i]);
         };
-
-        // The preview.
-        const pr: Rect = .{ .x = lr.x + lr.w + 16, .y = area.y, .w = preview_w, .h = preview_h };
-        u.fill(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, u.theme.palette.black);
+        const border = l.rect(preview);
+        u.fill(border, u.theme.palette.black);
+        const pr: Rect = .{ .x = border.x + 1, .y = border.y + 1, .w = preview_w, .h = preview_h };
         if (u.painting()) {
             for (p.preview.images.items) |im| u.image(im.img, .{ .x = pr.x + im.r.x, .y = pr.y + im.r.y, .w = im.r.w, .h = im.r.h });
             for (p.preview.texts.items) |tx| u.text(tx.f, pr.x + tx.x, pr.y + tx.y, tx.col, tx.s);
         }
-        const side_w = area.x + area.w - pr.x;
-        const caption = if (p.list.selected) |i| p.entries.items[i].name else "Current look";
-        const cap_y = pr.y + pr.h + 6;
-        u.label(.{ .x = pr.x, .y = cap_y, .w = pr.w, .h = line_h }, caption, .{ .font = u.theme.fonts.bold, .alignment = .center });
-        // Its text wraps if it must.
-        const check_y = cap_y + line_h + 12;
-        const check_h = @max(row, u.wrapHeight(null, side_w - check_text + 8, keep) + 5);
-        if (u.checkBox(Id.of("theme-fonts", 0), .{ .x = pr.x, .y = check_y, .w = side_w, .h = check_h }, keep, &p.keep_fonts)) {
+        u.label(l.rect(caption_label), caption, .{ .font = u.theme.fonts.bold, .alignment = .center });
+        if (u.checkBox(Id.of("theme-fonts", 0), l.rect(keep_check), keep, &p.keep_fonts)) {
             if (p.list.selected) |i| p.build(app, &p.entries.items[i]);
         }
-        const status_y = check_y + check_h + 8;
-        if (p.status.len > 0) u.label(.{ .x = pr.x, .y = status_y, .w = side_w, .h = small_h }, p.status, .{ .font = u.theme.small, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+        if (status) |h| u.label(l.rect(h), p.status, .{ .font = u.theme.small, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
 
-        // The windows and the pointer, side by side, the windows' frame as
-        // wide as its labels and pop-ups need; the icons below.
-        const by = @max(lr.y + lr.h, status_y + small_h) + 16;
-        var win_labels: [window_choices.len][]const u8 = undefined;
-        var win_pop_w: i32 = 0;
+        u.frameBox(l.rect(windows), "Windows");
         for (window_choices, 0..) |ch, i| {
-            win_labels[i] = ch.label;
-            win_pop_w = u.popUpWidth(ch.names, win_pop_w);
-        }
-        const win_lw = @max(104, u.labelsWidth(&win_labels));
-        const half = @max(@divTrunc(area.w - 16, 2), win_lw + 2 + win_pop_w + 24);
-
-        // The pointer's labels, and its note wrapped to the frame.
-        const cr_x = area.x + half + 16;
-        const cr_w = area.x + area.w - cr_x;
-        const ptr_lw = @max(50, u.labelsWidth(&.{ "Theme", "Size" }));
-        const ptr_note = "Programs already running keep the pointer they loaded.";
-        const ptr_note_h = @max(28, u.wrapHeight(u.theme.small, cr_w - 24, ptr_note));
-        const bh = @max(frame_top + 3 * field_h + 2 * 8 + 20, frame_top + 2 * (field_h + 8) + 2 + ptr_note_h + 8);
-
-        const wr: Rect = .{ .x = area.x, .y = by, .w = half, .h = bh };
-        u.frameBox(wr, "Windows");
-        for (window_choices, 0..) |ch, i| {
-            const y = wr.y + frame_top + @as(i32, @intCast(i)) * (field_h + 8);
-            u.label(.{ .x = wr.x + 12, .y = y + @divTrunc(field_h - line_h, 2), .w = win_lw, .h = line_h }, ch.label, .{});
-            if (try u.popUp(Id.of("window-style", i), .{ .x = wr.x + 12 + win_lw + 2, .y = y, .w = wr.w - 24 - win_lw - 2, .h = field_h }, &p.window_style[i], .{ .items = ch.names })) {
+            u.label(l.rect(win_rows[i].label), ch.label, .{});
+            if (try u.popUp(Id.of("window-style", i), l.rect(win_pops[i]), &p.window_style[i], .{ .items = ch.names })) {
                 app.store.write(ch.key, ch.values[p.window_style[i]]) catch {
                     p.status = "Could not save the window style.";
                 };
@@ -565,48 +577,31 @@ pub const Page = struct {
             }
         }
 
-        const cr: Rect = .{ .x = cr_x, .y = by, .w = cr_w, .h = bh };
-        u.frameBox(cr, "Pointer");
-        var names: std.ArrayList([]const u8) = .empty;
-        defer names.deinit(gpa);
-        names.append(gpa, "Default") catch {};
-        for (p.cursor_themes.items) |t| names.append(gpa, t) catch {};
-        const cy = cr.y + frame_top;
-        const px = cr.x + 12 + ptr_lw + 2;
-        u.label(.{ .x = cr.x + 12, .y = cy + @divTrunc(field_h - line_h, 2), .w = ptr_lw, .h = line_h }, "Theme", .{});
-        if (try u.popUp(Id.of("cursor-theme", 0), .{ .x = px, .y = cy, .w = cr.x + cr.w - 12 - px, .h = field_h }, &p.cursor_theme, .{ .items = names.items })) {
+        u.frameBox(l.rect(pointer), "Pointer");
+        u.label(l.rect(ptr_theme.label), "Theme", .{});
+        if (try u.popUp(Id.of("cursor-theme", 0), l.rect(ptr_theme_pop), &p.cursor_theme, .{ .items = cursor_names.items })) {
             const v = if (p.cursor_theme == 0) "\"\"" else std.fmt.allocPrint(gpa, "\"{s}\"", .{p.cursor_themes.items[p.cursor_theme - 1]}) catch return;
             defer if (p.cursor_theme != 0) gpa.free(v);
             app.store.write("CursorTheme", v) catch {
                 p.status = "Could not save the pointer theme.";
             };
         }
-        const sy = cy + field_h + 8;
-        const size_w = u.popUpWidth(&cursor_size_names, 100);
-        u.label(.{ .x = cr.x + 12, .y = sy + @divTrunc(field_h - line_h, 2), .w = ptr_lw, .h = line_h }, "Size", .{});
-        if (try u.popUp(Id.of("cursor-size", 0), .{ .x = px, .y = sy, .w = size_w, .h = field_h }, &p.cursor_size, .{ .items = &cursor_size_names })) {
+        u.label(l.rect(ptr_size.label), "Size", .{});
+        if (try u.popUp(Id.of("cursor-size", 0), l.rect(ptr_size_pop), &p.cursor_size, .{ .items = &cursor_size_names })) {
             var buf: [16]u8 = undefined;
             app.store.write("CursorSize", std.fmt.bufPrint(&buf, "{d}", .{cursor_sizes[p.cursor_size]}) catch "0") catch {
                 p.status = "Could not save the pointer size.";
             };
         }
-        u.label(.{ .x = cr.x + 12, .y = sy + field_h + 10, .w = cr.w - 24, .h = ptr_note_h }, ptr_note, .{ .font = u.theme.small, .wrap = true });
+        u.label(l.rect(ptr_note_label), ptr_note, .{ .font = u.theme.small, .wrap = true });
 
-        const icon_note = "Used by the file manager and GTK programs. Some programs show the new icons only when next started.";
-        const icon_note_h = @max(28, u.wrapHeight(u.theme.small, area.w - 24, icon_note) + 4);
-        const ir: Rect = .{ .x = area.x, .y = by + bh + 12, .w = area.w, .h = frame_top + field_h + 10 + icon_note_h + 2 };
-        u.frameBox(ir, "Icons");
-        names.clearRetainingCapacity();
-        names.append(gpa, "Default") catch {};
-        for (p.icon_themes.items) |t| names.append(gpa, t.name) catch {};
-        const iy = ir.y + frame_top;
-        const icon_lw = @max(50, u.labelWidth(null, "Theme"));
-        u.label(.{ .x = ir.x + 12, .y = iy + @divTrunc(field_h - line_h, 2), .w = icon_lw, .h = line_h }, "Theme", .{});
-        if (try u.popUp(Id.of("icon-theme", 0), .{ .x = ir.x + 12 + icon_lw + 2, .y = iy, .w = half - 24 - icon_lw - 2, .h = field_h }, &p.icon_theme, .{ .items = names.items })) {
+        u.frameBox(l.rect(icons), "Icons");
+        u.label(l.rect(icon_theme.label), "Theme", .{});
+        if (try u.popUp(Id.of("icon-theme", 0), l.rect(icon_pop), &p.icon_theme, .{ .items = icon_names.items })) {
             p.status = "";
             p.saveIconTheme(app);
         }
-        u.label(.{ .x = ir.x + 12, .y = iy + field_h + 10, .w = ir.w - 24, .h = icon_note_h }, icon_note, .{ .font = u.theme.small, .wrap = true });
+        u.label(l.rect(icon_note_label), icon_note, .{ .font = u.theme.small, .wrap = true });
     }
 
     fn drawRow(p: *Page, u: *Ui, row: Ui.Row) void {
