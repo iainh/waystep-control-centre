@@ -144,7 +144,10 @@ pub const Page = struct {
         const u = &app.ui;
         const o = p.outputs orelse {
             const msg = "This session does not let programs change the displays (wlr-output-management). Run the control centre inside WayStep.";
-            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = @max(60, u.wrapHeight(null, area.w, msg)) }, msg, .{ .wrap = true });
+            var l = try u.layout(area, .{});
+            const m = try l.wrapLabel(l.root, msg, .normal, .{});
+            l.solve();
+            u.label(l.rect(m), msg, .{ .wrap = true });
             return;
         };
         if (p.pending.items.len != o.heads.items.len or (o.changed and !p.edited and p.countdown == 0 and p.drag == null)) {
@@ -165,15 +168,24 @@ pub const Page = struct {
             },
             else => {},
         };
+        var l = try u.layout(area, .{ .spacing = .wide });
         if (o.heads.items.len == 0) {
-            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = u.theme.metrics.line_height }, "No displays.", .{});
+            const none = try l.label(l.root, "No displays.", .normal, .{});
+            l.solve();
+            u.label(l.rect(none), "No displays.", .{});
             return;
         }
         p.selected = @min(p.selected, o.heads.items.len - 1);
 
-        const arr: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = 180 };
-        p.arrangement(app, o, arr);
-        try p.settings(app, o, .{ .x = area.x, .y = arr.y + arr.h + 12, .w = area.w, .h = area.y + area.h - arr.y - arr.h - 12 });
+        // The arrangement grows into some of the height the settings
+        // leave; the buttons keep to the page's foot.
+        const arr = try l.leaf(l.root, .{}, .{ .min = 180, .pref = 180 }, .{ .expand = true, .max_height = 300 });
+        const c = try p.choices(o, l.gpa);
+        const h = try p.addSettings(u, &l, o, c);
+        l.solve();
+
+        p.arrangement(app, o, l.rect(arr));
+        try p.settings(app, o, &l, h, c);
     }
 
     fn view(p: *Page, o: *Outputs, r: Rect) View {
@@ -354,73 +366,41 @@ pub const Page = struct {
         }
     }
 
-    fn settings(p: *Page, app: *App, o: *Outputs, r: Rect) !void {
-        const u = &app.ui;
+    /// The selected display's choices, for its pop-ups.
+    const Choices = struct {
+        index: usize,
+        /// The displays, when there are several.
+        displays: []const []const u8 = &.{},
+        sizes: []const [2]i32,
+        size_names: []const []const u8,
+        size_index: usize = 0,
+        rates: []const *Mode,
+        rate_names: []const []const u8,
+        rate_index: usize = 0,
+        scales: []const f64,
+        scale_names: []const []const u8,
+        scale_index: usize = 0,
+        /// The size it looks like, and its size when it has no modes.
+        looks: []const u8,
+        fixed: []const u8,
+    };
+
+    fn choices(p: *Page, o: *Outputs, alloc: std.mem.Allocator) !Choices {
         const h = o.heads.items[p.selected];
         const s = &p.pending.items[p.selected];
         var names: std.ArrayList([]const u8) = .empty;
-        defer {
-            for (names.items) |n| gpa.free(n);
-            names.deinit(gpa);
-        }
-
-        // The labels in a column as wide as the widest; rows as tall as a
-        // pop-up, as far apart as before.
-        const field_h = u.theme.metrics.field_height;
-        const pitch = field_h + 8;
-        const label_dy = @divTrunc(field_h - u.theme.metrics.line_height, 2);
-        const lx = r.x;
-        const fx = r.x + @max(100, u.labelsWidth(&.{ "Display", "Resolution", "Refresh rate", "Scale" }) + 6);
 
         // Which display, when there are several.
-        var y = r.y;
-        if (o.heads.items.len > 1) {
-            for (o.heads.items) |hh| names.append(gpa, std.fmt.allocPrint(gpa, "{s}  {s}", .{ hh.name, hh.description }) catch continue) catch {};
-            var sel = p.selected;
-            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.theme.metrics.line_height }, "Display", .{});
-            if (try u.popUp(Id.of("disp-head", 0), .{ .x = fx, .y = y, .w = r.x + r.w - fx, .h = field_h }, &sel, .{ .items = names.items, .enabled = p.countdown == 0 })) p.selected = sel;
-            y += pitch;
-        } else {
-            const bh: i32 = @max(16, @as(i32, @intCast(u.theme.fonts.bold.height)) + 1);
-            u.label(.{ .x = r.x, .y = y + label_dy, .w = r.w, .h = bh }, h.description, .{ .font = u.theme.fonts.bold });
-            y += @max(pitch, bh + 8);
-        }
-        const editable = p.countdown == 0;
-
-        // On or off; the last display that is on stays on.
-        var on = s.enabled;
-        const others_on = for (p.pending.items, 0..) |o2, k| {
-            if (k != p.selected and o2.enabled) break true;
-        } else false;
-        if (editable and (others_on or !on)) {
-            if (u.checkBox(Id.of("disp-on", 0), .{ .x = r.x, .y = y, .w = @max(200, u.checkWidth("Use this display")), .h = u.theme.metrics.row_height }, "Use this display", &on)) {
-                s.enabled = on;
-                if (on) {
-                    if (s.mode == null) s.mode = preferredMode(h);
-                    // Put it to the right of the others.
-                    var right: i32 = 0;
-                    for (o.heads.items, p.pending.items, 0..) |h2, s2, k| if (k != p.selected and s2.enabled) {
-                        right = @max(right, s2.x + logicalSize(h2, s2)[0]);
-                    };
-                    s.x = right;
-                    s.y = 0;
-                }
-                p.normalize();
-                p.edited = true;
-            }
-            y += u.theme.metrics.row_height + 8;
-        }
+        if (o.heads.items.len > 1) for (o.heads.items) |hh| try names.append(alloc, try std.fmt.allocPrint(alloc, "{s}  {s}", .{ hh.name, hh.description }));
+        const displays = try names.toOwnedSlice(alloc);
 
         // Resolution: each size once.
-        for (names.items) |n| gpa.free(n);
-        names.clearRetainingCapacity();
         var sizes: std.ArrayList([2]i32) = .empty;
-        defer sizes.deinit(gpa);
         for (h.modes.items) |m| {
             const seen = for (sizes.items) |sz| {
                 if (sz[0] == m.width and sz[1] == m.height) break true;
             } else false;
-            if (!seen) sizes.append(gpa, .{ m.width, m.height }) catch {};
+            if (!seen) try sizes.append(alloc, .{ m.width, m.height });
         }
         std.mem.sort([2]i32, sizes.items, {}, struct {
             fn gt(_: void, a: [2]i32, b: [2]i32) bool {
@@ -432,114 +412,221 @@ pub const Page = struct {
         for (sizes.items, 0..) |sz, k| {
             const pref = preferredMode(h);
             const star: []const u8 = if (pref != null and pref.?.width == sz[0] and pref.?.height == sz[1]) "  (recommended)" else "";
-            names.append(gpa, std.fmt.allocPrint(gpa, "{d} \u{d7} {d}{s}", .{ sz[0], sz[1], star }) catch continue) catch {};
+            try names.append(alloc, try std.fmt.allocPrint(alloc, "{d} \u{d7} {d}{s}", .{ sz[0], sz[1], star }));
             if (cur) |m| if (m.width == sz[0] and m.height == sz[1]) {
                 size_index = k;
             };
         }
-        // As wide as the longest size, with room for the arrow.
-        const fw = @min(u.popUpWidth(names.items, 240), r.x + r.w - fx);
+        const size_names = try names.toOwnedSlice(alloc);
+
+        // Refresh rate, for the size chosen.
+        var rates: std.ArrayList(*Mode) = .empty;
+        if (cur) |m| for (h.modes.items) |mm| if (mm.width == m.width and mm.height == m.height) try rates.append(alloc, mm);
+        std.mem.sort(*Mode, rates.items, {}, struct {
+            fn gt(_: void, a: *Mode, b: *Mode) bool {
+                return a.refresh > b.refresh;
+            }
+        }.gt);
+        var rate_index: usize = 0;
+        for (rates.items, 0..) |m, k| {
+            try names.append(alloc, try std.fmt.allocPrint(alloc, "{d:.2} Hz", .{@as(f64, @floatFromInt(m.refresh)) / 1000}));
+            if (cur == m) rate_index = k;
+        }
+        const rate_names = try names.toOwnedSlice(alloc);
+
+        // Scale: the usual steps, and the current one if it is not one.
+        var values: std.ArrayList(f64) = .empty;
+        try values.appendSlice(alloc, &scales);
+        const has = for (scales) |v| {
+            if (@abs(v - s.scale) < 0.001) break true;
+        } else false;
+        if (!has) {
+            try values.append(alloc, s.scale);
+            std.mem.sort(f64, values.items, {}, std.sort.asc(f64));
+        }
+        var scale_index: usize = 0;
+        for (values.items, 0..) |v, k| {
+            try names.append(alloc, try std.fmt.allocPrint(alloc, "{d}%", .{@as(i32, @intFromFloat(@round(v * 100)))}));
+            if (@abs(v - s.scale) < 0.001) scale_index = k;
+        }
+        const lsz = logicalSize(h, s.*);
+        return .{
+            .index = p.selected,
+            .displays = displays,
+            .sizes = sizes.items,
+            .size_names = size_names,
+            .size_index = size_index,
+            .rates = rates.items,
+            .rate_names = rate_names,
+            .rate_index = rate_index,
+            .scales = values.items,
+            .scale_names = try names.toOwnedSlice(alloc),
+            .scale_index = scale_index,
+            .looks = try std.fmt.allocPrint(alloc, "Looks like {d} \u{d7} {d}", .{ lsz[0], lsz[1] }),
+            .fixed = try std.fmt.allocPrint(alloc, "{d} \u{d7} {d}", .{ @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[0])) * s.scale))), @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[1])) * s.scale))) }),
+        };
+    }
+
+    const Handle = ui.Layout.Handle;
+    const FormRow = ui.Layout.FormRow;
+
+    /// The settings' items: a form of pop-ups, then the buttons, or the
+    /// question after Apply.
+    const SettingsItems = struct {
+        display: ?struct { row: FormRow, pop: Handle } = null,
+        description: ?Handle = null,
+        on: ?Handle = null,
+        size: ?struct { row: FormRow, pop: Handle } = null,
+        rate: ?struct { row: FormRow, pop: Handle } = null,
+        scale: ?struct { row: FormRow, pop: Handle, looks: Handle } = null,
+        status: ?Handle = null,
+        /// The question beside the buttons, else above them.
+        question: ?struct { either: Handle, text: [2]Handle, revert: [2]Handle, keep: [2]Handle } = null,
+        reset: ?Handle = null,
+        apply: ?Handle = null,
+    };
+
+    fn question(buf: []u8, p: *const Page) []const u8 {
+        return std.fmt.bufPrint(buf, "Keep these settings? Going back in {d} s.", .{p.countdown}) catch "";
+    }
+
+    fn addSettings(p: *Page, u: *Ui, l: *ui.Layout, o: *Outputs, c: Choices) !SettingsItems {
+        const s = &p.pending.items[c.index];
+        const line = u.theme.metrics.line_height;
+        var h: SettingsItems = .{};
+        if (c.displays.len == 0) h.description = try l.label(l.root, o.heads.items[c.index].description, .bold, .{ .min_width = 0 });
+        const form = try l.form(l.root, .{});
+        if (c.displays.len > 0) {
+            const r = try l.formRow(form, "Display");
+            h.display = .{ .row = r, .pop = try l.popUp(r.row, c.displays, .{ .expand = true, .min_width = 6 * line }) };
+        }
+        // On or off; the last display that is on stays on.
+        const others_on = for (p.pending.items, 0..) |o2, k| {
+            if (k != c.index and o2.enabled) break true;
+        } else false;
+        if (p.countdown == 0 and (others_on or !s.enabled)) {
+            const r = try l.formRow(form, "");
+            h.on = try l.checkBox(r.row, "Use this display", .{ .@"align" = .start });
+        }
         if (s.enabled) {
-            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.theme.metrics.line_height }, "Resolution", .{});
-            if (sizes.items.len == 0) {
-                const lsz = logicalSize(h, s.*);
-                var buf: [48]u8 = undefined;
-                u.label(.{ .x = fx, .y = y + label_dy, .w = fw, .h = u.theme.metrics.line_height }, std.fmt.bufPrint(&buf, "{d} \u{d7} {d}", .{ @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[0])) * s.scale))), @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[1])) * s.scale))) }) catch "", .{});
-            } else if (try u.popUp(Id.of("disp-size", 0), .{ .x = fx, .y = y, .w = fw, .h = field_h }, &size_index, .{ .items = names.items, .enabled = editable })) {
-                const sz = sizes.items[size_index];
-                const old = logicalSize(h, s.*);
-                s.mode = bestMode(h, sz[0], sz[1], if (cur) |m| m.refresh else 0);
-                p.resized(o, p.selected, old);
-            }
-            y += pitch;
-
-            // Refresh rate, for the size chosen.
-            for (names.items) |n| gpa.free(n);
-            names.clearRetainingCapacity();
-            var rates: std.ArrayList(*Mode) = .empty;
-            defer rates.deinit(gpa);
-            const now = s.mode orelse h.current;
-            if (now) |m| for (h.modes.items) |mm| if (mm.width == m.width and mm.height == m.height) rates.append(gpa, mm) catch {};
-            std.mem.sort(*Mode, rates.items, {}, struct {
-                fn gt(_: void, a: *Mode, b: *Mode) bool {
-                    return a.refresh > b.refresh;
-                }
-            }.gt);
-            var rate_index: usize = 0;
-            for (rates.items, 0..) |m, k| {
-                names.append(gpa, std.fmt.allocPrint(gpa, "{d:.2} Hz", .{@as(f64, @floatFromInt(m.refresh)) / 1000}) catch continue) catch {};
-                if (now == m) rate_index = k;
-            }
+            const r = try l.formRow(form, "Resolution");
+            h.size = .{ .row = r, .pop = if (c.sizes.len == 0)
+                try l.label(r.row, c.fixed, .normal, .{ .@"align" = .start })
+            else
+                try l.popUp(r.row, c.size_names, .{ .min_width = 240, .@"align" = .start }) };
             // Headless and virtual outputs report no rate.
-            if (rates.items.len > 0 and rates.items[0].refresh > 0) {
-                u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.theme.metrics.line_height }, "Refresh rate", .{});
-                if (try u.popUp(Id.of("disp-rate", 0), .{ .x = fx, .y = y, .w = fw, .h = field_h }, &rate_index, .{ .items = names.items, .enabled = editable and rates.items.len > 1 })) {
-                    s.mode = rates.items[rate_index];
-                    p.edited = true;
-                }
-                y += pitch;
+            if (c.rates.len > 0 and c.rates[0].refresh > 0) {
+                const rr = try l.formRow(form, "Refresh rate");
+                h.rate = .{ .row = rr, .pop = try l.popUp(rr.row, c.rate_names, .{ .min_width = 240, .@"align" = .start }) };
             }
+            const sr = try l.formRow(form, "Scale");
+            const scale_row = try l.row(sr.row, .{ .@"align" = .start });
+            const pop = try l.popUp(scale_row, c.scale_names, .{ .min_width = 100 });
+            h.scale = .{ .row = sr, .pop = pop, .looks = try l.label(scale_row, c.looks, .small, .{}) };
+        }
 
-            // Scale: the usual steps, and the current one if it is not one.
-            for (names.items) |n| gpa.free(n);
-            names.clearRetainingCapacity();
-            var values: std.ArrayList(f64) = .empty;
-            defer values.deinit(gpa);
-            values.appendSlice(gpa, &scales) catch {};
-            const has = for (scales) |v| {
-                if (@abs(v - s.scale) < 0.001) break true;
-            } else false;
-            if (!has) {
-                values.append(gpa, s.scale) catch {};
-                std.mem.sort(f64, values.items, {}, std.sort.asc(f64));
+        _ = try l.glue(l.root);
+        if (p.countdown > 0) {
+            var buf: [96]u8 = undefined;
+            const q = question(&buf, p);
+            const e = try l.either(l.root, .{});
+            const beside = try l.row(e, .{});
+            const below = try l.column(e, .{});
+            var text: [2]Handle = undefined;
+            var revert_button: [2]Handle = undefined;
+            var keep_: [2]Handle = undefined;
+            for ([_]Handle{ beside, below }, 0..) |box, k| {
+                text[k] = try l.label(box, q, .bold, .{ .expand = k == 0 });
+                const buttons = try l.row(box, .{ .@"align" = .end });
+                revert_button[k] = try l.button(buttons, "Revert", .{ .min_width = 100 });
+                keep_[k] = try l.button(buttons, "Keep Changes", .{ .min_width = 110 });
             }
-            var scale_index: usize = 0;
-            for (values.items, 0..) |v, k| {
-                names.append(gpa, std.fmt.allocPrint(gpa, "{d}%", .{@as(i32, @intFromFloat(@round(v * 100)))}) catch continue) catch {};
-                if (@abs(v - s.scale) < 0.001) scale_index = k;
+            h.question = .{ .either = e, .text = text, .revert = revert_button, .keep = keep_ };
+        } else {
+            if (p.status.len > 0) h.status = try l.wrapLabel(l.root, p.status, .small, .{});
+            const buttons = try l.row(l.root, .{ .@"align" = .end });
+            h.reset = try l.button(buttons, "Reset", .{ .min_width = 90 });
+            h.apply = try l.button(buttons, "Apply", .{ .min_width = 100 });
+        }
+        return h;
+    }
+
+    fn settings(p: *Page, app: *App, o: *Outputs, l: *const ui.Layout, items: SettingsItems, c: Choices) !void {
+        const u = &app.ui;
+        const h = o.heads.items[c.index];
+        const s = &p.pending.items[c.index];
+        const editable = p.countdown == 0;
+
+        if (items.description) |d| u.label(l.rect(d), h.description, .{ .font = u.theme.fonts.bold });
+        if (items.display) |d| {
+            var sel = c.index;
+            u.label(l.rect(d.row.label), "Display", .{});
+            if (try u.popUp(Id.of("disp-head", 0), l.rect(d.pop), &sel, .{ .items = c.displays, .enabled = editable })) p.selected = sel;
+        }
+        if (items.on) |box| {
+            var on = s.enabled;
+            if (u.checkBox(Id.of("disp-on", 0), l.rect(box), "Use this display", &on)) {
+                s.enabled = on;
+                if (on) {
+                    if (s.mode == null) s.mode = preferredMode(h);
+                    // Put it to the right of the others.
+                    var right: i32 = 0;
+                    for (o.heads.items, p.pending.items, 0..) |h2, s2, k| if (k != c.index and s2.enabled) {
+                        right = @max(right, s2.x + logicalSize(h2, s2)[0]);
+                    };
+                    s.x = right;
+                    s.y = 0;
+                }
+                p.normalize();
+                p.edited = true;
             }
-            const scale_w = u.popUpWidth(names.items, 100);
-            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.theme.metrics.line_height }, "Scale", .{});
-            if (try u.popUp(Id.of("disp-scale", 0), .{ .x = fx, .y = y, .w = scale_w, .h = field_h }, &scale_index, .{ .items = names.items, .enabled = editable })) {
+        }
+        if (items.size) |r| {
+            u.label(l.rect(r.row.label), "Resolution", .{});
+            var size_index = c.size_index;
+            if (c.sizes.len == 0) {
+                u.label(l.rect(r.pop), c.fixed, .{});
+            } else if (try u.popUp(Id.of("disp-size", 0), l.rect(r.pop), &size_index, .{ .items = c.size_names, .enabled = editable })) {
+                const sz = c.sizes[size_index];
                 const old = logicalSize(h, s.*);
-                s.scale = values.items[scale_index];
-                p.resized(o, p.selected, old);
+                const cur = s.mode orelse h.current;
+                s.mode = bestMode(h, sz[0], sz[1], if (cur) |m| m.refresh else 0);
+                p.resized(o, c.index, old);
             }
-            const lsz = logicalSize(h, s.*);
-            var buf: [64]u8 = undefined;
-            const sx = fx + scale_w + 10;
-            u.label(.{ .x = sx, .y = y + @divTrunc(field_h - u.theme.metrics.small_height, 2), .w = r.x + r.w - sx, .h = u.theme.metrics.small_height }, std.fmt.bufPrint(&buf, "Looks like {d} \u{d7} {d}", .{ lsz[0], lsz[1] }) catch "", .{ .font = u.theme.small });
-            y += pitch;
+        }
+        if (items.rate) |r| {
+            u.label(l.rect(r.row.label), "Refresh rate", .{});
+            var rate_index = c.rate_index;
+            if (try u.popUp(Id.of("disp-rate", 0), l.rect(r.pop), &rate_index, .{ .items = c.rate_names, .enabled = editable and c.rates.len > 1 })) {
+                s.mode = c.rates[rate_index];
+                p.edited = true;
+            }
+        }
+        if (items.scale) |r| {
+            u.label(l.rect(r.row.label), "Scale", .{});
+            var scale_index = c.scale_index;
+            if (try u.popUp(Id.of("disp-scale", 0), l.rect(r.pop), &scale_index, .{ .items = c.scale_names, .enabled = editable })) {
+                const old = logicalSize(h, s.*);
+                s.scale = c.scales[scale_index];
+                p.resized(o, c.index, old);
+            }
+            u.label(l.rect(r.looks), c.looks, .{ .font = u.theme.small });
         }
 
         // The buttons, or the question after Apply.
-        const bh = @max(26, u.theme.metrics.button_height + 2);
-        const by = r.y + r.h - bh;
-        if (p.countdown > 0) {
+        if (items.question) |q| {
+            const k = l.chosen(q.either);
             var buf: [96]u8 = undefined;
-            const keep_w = u.buttonWidth("Keep Changes", 110);
-            const revert_w = u.buttonWidth("Revert", 100);
-            const revert_x = r.x + r.w - keep_w - 10 - revert_w;
-            // The question wraps above the buttons when it does not fit
-            // beside them.
-            const q = std.fmt.bufPrint(&buf, "Keep these settings? Going back in {d} s.", .{p.countdown}) catch "";
-            const bold_h: i32 = @max(16, @as(i32, @intCast(u.theme.fonts.bold.height)) + 1);
-            if (u.labelWidth(u.theme.fonts.bold, q) <= revert_x - 10 - r.x)
-                u.label(.{ .x = r.x, .y = by + @divTrunc(bh - bold_h, 2), .w = revert_x - 10 - r.x, .h = bold_h }, q, .{ .font = u.theme.fonts.bold })
-            else
-                u.label(.{ .x = r.x, .y = by - bold_h - 6, .w = r.w, .h = bold_h }, q, .{ .font = u.theme.fonts.bold });
-            if (u.button(Id.of("disp-revert", 0), .{ .x = revert_x, .y = by, .w = revert_w, .h = bh }, "Revert", .{})) p.revert(app);
-            if (u.button(Id.of("disp-keep", 0), .{ .x = r.x + r.w - keep_w, .y = by, .w = keep_w, .h = bh }, "Keep Changes", .{})) p.keep(app);
-        } else {
-            if (p.status.len > 0) u.label(.{ .x = r.x, .y = by - u.theme.metrics.small_height - 6, .w = r.w, .h = u.theme.metrics.small_height }, p.status, .{ .font = u.theme.small });
-            const apply_w = u.buttonWidth("Apply", 100);
-            const reset_w = u.buttonWidth("Reset", 90);
-            if (u.button(Id.of("disp-reset", 0), .{ .x = r.x + r.w - apply_w - 10 - reset_w, .y = by, .w = reset_w, .h = bh }, "Reset", .{ .enabled = p.edited })) {
-                readCurrent(o, &p.pending);
-                p.edited = false;
-            }
-            if (u.button(Id.of("disp-apply", 0), .{ .x = r.x + r.w - apply_w, .y = by, .w = apply_w, .h = bh }, "Apply", .{ .enabled = p.edited })) p.apply(app);
+            u.label(l.rect(q.text[k]), question(&buf, p), .{ .font = u.theme.fonts.bold });
+            if (u.button(Id.of("disp-revert", 0), l.rect(q.revert[k]), "Revert", .{})) p.revert(app);
+            if (u.button(Id.of("disp-keep", 0), l.rect(q.keep[k]), "Keep Changes", .{})) p.keep(app);
         }
+        if (items.status) |st| u.label(l.rect(st), p.status, .{ .font = u.theme.small, .wrap = true });
+        if (items.reset) |b| if (u.button(Id.of("disp-reset", 0), l.rect(b), "Reset", .{ .enabled = p.edited })) {
+            readCurrent(o, &p.pending);
+            p.edited = false;
+        };
+        if (items.apply) |b| if (u.button(Id.of("disp-apply", 0), l.rect(b), "Apply", .{ .enabled = p.edited })) p.apply(app);
     }
 };
 
