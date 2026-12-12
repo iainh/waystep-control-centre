@@ -8,25 +8,25 @@
 const std = @import("std");
 const c = @import("c");
 const toolkit = @import("toolkit");
-const font = toolkit.font;
+const ui = toolkit.ui;
 
 const gpa = std.heap.c_allocator;
 
 /// What the window tells the application.
 pub const Handler = struct {
     ctx: *anyopaque,
-    /// Paint the whole window into `frame`, `width` x `height` logical
+    /// Paint the whole window into `paint`, `width` x `height` logical
     /// pixels.
-    paint: *const fn (ctx: *anyopaque, frame: *Frame) void,
+    paint: *const fn (ctx: *anyopaque, paint: *ui.Paint) void,
     input: *const fn (ctx: *anyopaque, ev: Input) void,
     /// Paint what lies over everything, such as an open pop-up menu, and
     /// return its rectangle (x, y, w, h), or null when there is nothing.
     /// On a scaled output its text and images are drawn after the window's,
     /// so the window's text cannot show through it.
-    overlay: *const fn (ctx: *anyopaque, frame: *Frame) ?[4]i32,
+    overlay: *const fn (ctx: *anyopaque, paint: *ui.Paint) ?ui.Rect,
 };
 
-pub const Mods = toolkit.widgets.Mods;
+pub const Mods = ui.Mods;
 
 pub const Input = union(enum) {
     motion: struct { x: i32, y: i32 },
@@ -38,74 +38,9 @@ pub const Input = union(enum) {
     key: struct { sym: u32, mods: Mods, utf8: []const u8 },
 };
 
-/// An image drawn at device pixels into a logical rectangle after the
-/// canvas is scaled.
-const Picture = struct { image: *toolkit.raster.Image, x: i32, y: i32, w: i32, h: i32 };
-
-/// What a paint draws into: the logical canvas, and images to draw at
-/// device pixels.
-pub const Frame = struct {
-    cv: font.Canvas,
-    scale: f32,
-    pictures: std.ArrayList(Picture) = .empty,
-
-    /// Draws `img` scaled to the logical rectangle of `cv` (the frame's
-    /// canvas or one cut from it), sharp on scaled outputs. Takes a
-    /// reference to `img`.
-    pub fn image(f: *Frame, cv: font.Canvas, img: *toolkit.raster.Image, x: i32, y: i32, w: i32, h: i32) void {
-        if (w <= 0 or h <= 0) return;
-        if (f.scale == 1) {
-            drawImage(cv, img, x, y, w, h);
-            return;
-        }
-        f.pictures.append(gpa, .{ .image = img.retain(), .x = x, .y = y, .w = w, .h = h }) catch {};
-    }
-};
-
-/// `img` scaled to w x h device pixels at (x, y) on `cv`, clipped.
-fn drawImage(cv: font.Canvas, img: *toolkit.raster.Image, x: i32, y: i32, w: i32, h: i32) void {
-    const scaled = scaledImage(img, w, h) orelse return;
-    toolkit.raster.toCanvas(scaled, cv.pixels, cv.width, cv.height, x, y);
-}
-
-/// Images scaled to a size other than their own, kept while each frame
-/// draws them, so a preview or thumbnail is not scaled again on every
-/// repaint. Each entry holds a reference to its source, so a source's
-/// address cannot be reused while it is a key. Main thread only.
-const Scaled = struct { src: *toolkit.raster.Image, w: i32, h: i32, img: *toolkit.raster.Image, used: bool };
-var scaled_cache: std.ArrayList(Scaled) = .empty;
-
-/// `img` at w x h, owned by `img` or the cache.
-fn scaledImage(img: *toolkit.raster.Image, w: i32, h: i32) ?*toolkit.raster.Image {
-    if (img.width == w and img.height == h) return img;
-    for (scaled_cache.items) |*e| if (e.src == img and e.w == w and e.h == h) {
-        e.used = true;
-        return e.img;
-    };
-    const scaled = toolkit.raster.smoothScaleImage(img, @intCast(w), @intCast(h), .mitchell) catch return null;
-    scaled_cache.append(gpa, .{ .src = img.retain(), .w = w, .h = h, .img = scaled, .used = true }) catch {
-        img.release();
-        scaled.release();
-        return null;
-    };
-    return scaled;
-}
-
-/// Drops the scaled images the frame just presented did not draw.
-fn sweepScaled() void {
-    var i: usize = 0;
-    while (i < scaled_cache.items.len) {
-        const e = &scaled_cache.items[i];
-        if (e.used) {
-            e.used = false;
-            i += 1;
-            continue;
-        }
-        e.src.release();
-        e.img.release();
-        _ = scaled_cache.swapRemove(i);
-    }
-}
+/// Images scaled for the window's pictures, kept from frame to frame.
+/// Main thread only.
+var image_cache: ui.Paint.ImageCache = .{ .gpa = gpa };
 
 pub const Window = struct {
     display: *c.struct_wl_display,
@@ -288,7 +223,7 @@ pub const Window = struct {
             const n = c.poll(&fds, fds.len, -1);
             if (n < 0) {
                 c.wl_display_cancel_read(w.display);
-                if (std.c._errno().* == @intFromEnum(std.c.E.INTR)) continue;
+                if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
                 return;
             }
             if (fds[0].revents & c.POLLIN != 0) {
@@ -311,51 +246,24 @@ pub const Window = struct {
 
     fn present(w: *Window) void {
         w.dirty = false;
-        defer sweepScaled();
-        const s = w.scale();
-        const lw: u32 = @intCast(w.width);
-        const lh: u32 = @intCast(w.height);
-        const pixels = gpa.alloc(u8, @as(usize, lw) * lh * 4) catch return;
-        defer gpa.free(pixels);
-        @memset(pixels, 0xff);
-        var log: font.DeviceLog = .{ .gpa = gpa };
-        defer log.deinit();
-        var frame: Frame = .{ .cv = .{ .width = lw, .height = lh, .pixels = pixels, .log = if (s != 1) &log else null }, .scale = s };
-        defer {
-            for (frame.pictures.items) |p| p.image.release();
-            frame.pictures.deinit(gpa);
-        }
-        w.handler.paint(w.handler.ctx, &frame);
-
-        const dw: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(lw)) * s));
-        const dh: i32 = @intFromFloat(@round(@as(f32, @floatFromInt(lh)) * s));
+        defer image_cache.sweep();
+        var p = ui.Paint.init(gpa, @intCast(w.width), @intCast(w.height), w.scale(), &image_cache) catch return;
+        defer p.deinit();
+        w.handler.paint(w.handler.ctx, &p);
+        // The overlay is drawn over the window's pictures and text.
+        p.flush(null);
+        if (w.handler.overlay(w.handler.ctx, &p)) |r| p.flush(r);
+        const dw: i32 = @intCast(p.deviceWidth());
+        const dh: i32 = @intCast(p.deviceHeight());
         const buf = w.buffer(dw, dh) orelse return;
-        if (s == 1) {
-            _ = w.handler.overlay(w.handler.ctx, &frame);
-            toXrgb(buf.data, pixels);
-        } else {
-            const dev = gpa.alloc(u8, buf.data.len) catch return;
-            defer gpa.free(dev);
-            const all = [4]i32{ 0, 0, w.width, w.height };
-            const cv: font.Canvas = .{ .width = @intCast(dw), .height = @intCast(dh), .pixels = dev, .scale = s };
-            finish(&frame, &log, pixels, lw, lh, cv, all);
-            // The overlay: painted on the logical canvas with a log of its
-            // own, then shown over the finished window.
-            for (frame.pictures.items) |p| p.image.release();
-            frame.pictures.clearRetainingCapacity();
-            var olog: font.DeviceLog = .{ .gpa = gpa };
-            defer olog.deinit();
-            frame.cv.log = &olog;
-            if (w.handler.overlay(w.handler.ctx, &frame)) |r| finish(&frame, &olog, pixels, lw, lh, cv, r);
-            toXrgb(buf.data, dev);
-        }
+        p.output(buf.data);
         const surface = w.surface.?;
         c.wl_surface_attach(surface, buf.wl, 0, 0);
         if (w.viewport) |v| {
             const sz = w.surfaceSize();
             c.wp_viewport_set_destination(v, sz[0], sz[1]);
         } else {
-            c.wl_surface_set_buffer_scale(surface, @intFromFloat(s));
+            c.wl_surface_set_buffer_scale(surface, @intFromFloat(w.scale()));
         }
         c.wl_surface_damage_buffer(surface, 0, 0, dw, dh);
         const cb = c.wl_surface_frame(surface);
@@ -694,57 +602,3 @@ pub const Window = struct {
         w.repeat_delay = delay;
     }
 };
-
-/// RGBA bytes to XRGB8888 (B, G, R, X in memory).
-fn toXrgb(dst: []u8, src: []const u8) void {
-    // A word at a time: bytes R G B x become B G R 0xff.
-    const n = @min(src.len, dst.len) / 4;
-    for (0..n) |i| {
-        const v = std.mem.readInt(u32, src[i * 4 ..][0..4], .little);
-        const out = 0xff000000 | (v & 0x00ff00) | ((v >> 16) & 0xff) | ((v & 0xff) << 16);
-        std.mem.writeInt(u32, dst[i * 4 ..][0..4], out, .little);
-    }
-}
-
-/// Shows the logical rectangle `r` of a painted frame on the device
-/// canvas `cv`: its pixels upscaled, then its images, then its text and
-/// lines, all clipped to `r`.
-fn finish(frame: *const Frame, log: *const font.DeviceLog, pixels: []const u8, lw: u32, lh: u32, cv: font.Canvas, r: [4]i32) void {
-    const x0: u32 = @intCast(std.math.clamp(cv.dev(r[0]), 0, @as(i32, @intCast(cv.width))));
-    const y0: u32 = @intCast(std.math.clamp(cv.dev(r[1]), 0, @as(i32, @intCast(cv.height))));
-    const x1: u32 = @intCast(std.math.clamp(cv.dev(r[0] + r[2]), 0, @as(i32, @intCast(cv.width))));
-    const y1: u32 = @intCast(std.math.clamp(cv.dev(r[1] + r[3]), 0, @as(i32, @intCast(cv.height))));
-    upscale(pixels, lw, lh, cv.pixels, cv.width, cv.scale, x0, y0, x1, y1);
-    const clipped = cv.clipped(r[0], r[1], r[0] + r[2], r[1] + r[3]);
-    // Images first, so text painted over them stays on top.
-    for (frame.pictures.items) |p| drawImage(cv, p.image, cv.dev(p.x), cv.dev(p.y), cv.dev(p.x + p.w) - cv.dev(p.x), cv.dev(p.y + p.h) - cv.dev(p.y));
-    log.replay(clipped, 0, 0);
-}
-
-/// Each device pixel from (x0, y0) to (x1, y1) takes the logical pixel it
-/// falls in. The source column of each device column is worked out once,
-/// and a device row from the same logical row as the one above is a copy
-/// of it.
-fn upscale(src: []const u8, sw: u32, sh: u32, dst: []u8, dw: u32, s: f32, x0: u32, y0: u32, x1: u32, y1: u32) void {
-    if (x0 >= x1 or y0 >= y1) return;
-    const n = x1 - x0;
-    const cols = gpa.alloc(u32, n) catch return;
-    defer gpa.free(cols);
-    for (cols, x0..) |*col, x| col.* = @min(sw - 1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(x)) / s)));
-    // Both are whole XRGB pixels from malloc or mmap, so 4-byte aligned.
-    const src32: [*]const u32 = @ptrCast(@alignCast(src.ptr));
-    const dst32: [*]u32 = @ptrCast(@alignCast(dst.ptr));
-    var prev: ?struct { sy: u32, y: u32 } = null;
-    var y: u32 = y0;
-    while (y < y1) : (y += 1) {
-        const sy = @min(sh - 1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(y)) / s)));
-        const row = dst32[@as(usize, y) * dw + x0 ..][0..n];
-        if (prev) |p| if (p.sy == sy) {
-            @memcpy(row, dst32[@as(usize, p.y) * dw + x0 ..][0..n]);
-            continue;
-        };
-        const srow = src32[@as(usize, sy) * sw ..];
-        for (row, cols) |*d, col| d.* = srow[col];
-        prev = .{ .sy = sy, .y = y };
-    }
-}

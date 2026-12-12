@@ -182,7 +182,7 @@ fn appendOpenFile(msg: *c.DBusMessage, mode: Mode, token: [:0]const u8) !void {
         try appendString(&filter, "Pictures");
         if (c.dbus_message_iter_open_container(&filter, c.DBUS_TYPE_ARRAY, "(us)", &rules) == 0) return error.OutOfMemory;
         const kinds = [_]struct { u32, [:0]const u8 }{
-            .{ 1, "image/png" },        .{ 1, "image/jpeg" },  .{ 1, "image/x-xpixmap" },
+            .{ 1, "image/png" },               .{ 1, "image/jpeg" },              .{ 1, "image/x-xpixmap" },
             .{ 1, "image/x-portable-pixmap" }, .{ 1, "image/x-portable-anymap" },
         };
         for (kinds) |k| {

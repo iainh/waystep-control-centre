@@ -8,12 +8,12 @@
 const std = @import("std");
 const c = @import("c");
 const toolkit = @import("toolkit");
-const wings = toolkit.wings;
 const font = toolkit.font;
 const PropList = toolkit.proplist.PropList;
-const ui_mod = @import("../ui.zig");
-const Ui = ui_mod.Ui;
-const Rect = ui_mod.Rect;
+const ui = toolkit.ui;
+const Id = ui.Id;
+const Ui = ui.Context;
+const Rect = ui.Rect;
 const App = @import("../main.zig").App;
 const appearance = @import("appearance.zig");
 
@@ -156,12 +156,12 @@ fn containsIgnoreCase(hay: []const u8, needle: []const u8) bool {
 }
 
 pub const Page = struct {
-    role_list: Ui.ListState = .{ .selected = 0 },
+    role_list: ui.Context.ListState = .{ .selected = 0 },
     families: std.ArrayList([:0]u8) = .empty,
     /// The indexes in `families` that match the search.
     shown: std.ArrayList(usize) = .empty,
-    family_list: Ui.ListState = .{},
-    search: wings.TextField,
+    family_list: ui.Context.ListState = .{},
+    search: ui.TextField,
     spec: Spec = .{ .family = &.{} },
     /// The current font isn't a fontconfig name, so it is shown but
     /// left alone until something is chosen.
@@ -170,7 +170,7 @@ pub const Page = struct {
     status: []const u8 = "",
 
     pub fn init(app: *App) Page {
-        var p: Page = .{ .search = wings.TextField.init(app.ui.scr.normal_font, .{ .h = 22 }) };
+        var p: Page = .{ .search = ui.TextField.init(app.ui.theme.fonts.normal, .{ .h = 22 }) };
         listFamilies(&p.families);
         p.select(app);
         return p;
@@ -279,81 +279,81 @@ pub const Page = struct {
         p.status = if (p.sample == null) "No installed font matches this; WayStep will use another." else "";
     }
 
-    pub fn pass(p: *Page, app: *App, area: Rect) void {
+    pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
-        const row = u.rowH();
+        const row = u.theme.metrics.row_height;
         const gap = 6;
         // Applications' font, then WayStep's, with room for two rows more
         // so the sample beside it has height.
         var widest: i32 = 0;
-        for (roles) |r| widest = @max(widest, u.textW(null, r.label));
+        for (roles) |r| widest = @max(widest, u.textWidth(null, r.label));
         const rl: Rect = .{ .x = area.x, .y = area.y, .w = @max(170, widest + 16), .h = @as(i32, roles.len + 2) * row + 4 };
-        if (u.list(Ui.id("font-role", 0), rl, roles.len, row, &p.role_list, p, drawRole).clicked) {
+        if (u.list(Id.of("font-role", 0), rl, roles.len, &p.role_list, Ui.delegate(p, drawRole), .{ .row_height = row }).clicked) {
             p.status = "";
             p.select(app);
         }
 
         // The sample, on white like a page.
         const sr: Rect = .{ .x = rl.x + rl.w + 16, .y = area.y, .w = area.x + area.w - rl.x - rl.w - 16, .h = rl.h };
-        u.fill(sr, wings.white);
-        if (u.painting) wings.well(u.cv(), sr.x, sr.y, sr.w, sr.h, false);
-        const f = p.sample orelse u.scr.normal_font;
+        u.fill(sr, u.theme.palette.white);
+        if (u.painting()) ui.look.well(u.canvas(), &u.theme.palette, sr, false);
+        const f = p.sample orelse u.theme.fonts.normal;
         const fh: i32 = @intCast(f.height);
-        u.label(.{ .x = sr.x + 8, .y = sr.y + @divTrunc(sr.h - fh, 2), .w = sr.w - 16, .h = fh }, p.role().sample, .{ .font = f, .alignment = .center, .back = wings.white });
-        if (p.foreign) u.label(.{ .x = sr.x + 8, .y = sr.y + sr.h - u.smallH() - 4, .w = sr.w - 16, .h = u.smallH() }, "Set another way; choosing here replaces it.", .{ .font = u.small_font, .alignment = .center, .back = wings.white });
+        u.label(.{ .x = sr.x + 8, .y = sr.y + @divTrunc(sr.h - fh, 2), .w = sr.w - 16, .h = fh }, p.role().sample, .{ .font = f, .alignment = .center, .back = u.theme.palette.white });
+        if (p.foreign) u.label(.{ .x = sr.x + 8, .y = sr.y + sr.h - u.theme.metrics.small_height - 4, .w = sr.w - 16, .h = u.theme.metrics.small_height }, "Set another way; choosing here replaces it.", .{ .font = u.theme.small, .alignment = .center, .back = u.theme.palette.white });
 
         // The style and size, in a column as wide as its widest control;
         // the family list takes the rest.
-        const size_w = u.popUpW(&size_names, 70);
-        const unit_w = @max(u.labelW(u.small_font, "points"), u.labelW(u.small_font, "pixels"));
-        const need = @max(@max(u.checkW("Bold"), u.checkW("Italic")), @max(size_w + 8 + unit_w, u.buttonW("Use Default", 140)));
+        const size_w = u.popUpWidth(&size_names, 70);
+        const unit_w = @max(u.labelWidth(u.theme.small, "points"), u.labelWidth(u.theme.small, "pixels"));
+        const need = @max(@max(u.checkWidth("Bold"), u.checkWidth("Italic")), @max(size_w + 8 + unit_w, u.buttonWidth("Use Default", 140)));
         // Where it starts at the default font, else further left.
         const x = @min(area.x + 324, area.x + area.w - need);
         const side_w = area.x + area.w - x;
 
         // The family, searched.
         const y0 = rl.y + rl.h + 16;
-        const field_h = u.fieldH();
+        const field_h = u.theme.metrics.field_height;
         const fw = x - 24 - area.x;
-        const family_w = u.labelW(null, "Family");
-        u.label(.{ .x = area.x, .y = y0 + @divTrunc(field_h - u.lineH(), 2), .w = family_w, .h = u.lineH() }, "Family", .{});
-        if (u.textField(Ui.id("font-search", 0), &p.search, .{ .x = area.x + family_w + 8, .y = y0, .w = fw - family_w - 8, .h = field_h }) == .edited) p.filter();
+        const family_w = u.labelWidth(null, "Family");
+        u.label(.{ .x = area.x, .y = y0 + @divTrunc(field_h - u.theme.metrics.line_height, 2), .w = family_w, .h = u.theme.metrics.line_height }, "Family", .{});
+        if (try u.textField(Id.of("font-search", 0), &p.search, .{ .x = area.x + family_w + 8, .y = y0, .w = fw - family_w - 8, .h = field_h }, .{}) == .edited) p.filter();
         // A note across the page's foot says what the font changes, or
         // what went wrong.
         const note = if (p.status.len > 0) p.status else if (p.role().apps)
             "The text in programs' windows, menus and buttons, as GTK sets it. GTK programs, WayStep, its file manager and this window change at once; other programs when they next start."
         else
             "Part of WayStep itself; it changes at once.";
-        const note_h = u.wrapH(u.small_font, area.w, note);
+        const note_h = u.wrapHeight(u.theme.small, area.w, note);
         const status_h = note_h + 8;
         const fl: Rect = .{ .x = area.x, .y = y0 + field_h + gap, .w = fw, .h = area.y + area.h - y0 - field_h - gap - status_h };
-        if (u.list(Ui.id("font-family", 0), fl, p.shown.items.len, row, &p.family_list, p, drawFamily).clicked) if (p.family_list.selected) |r| {
+        if (u.list(Id.of("font-family", 0), fl, p.shown.items.len, &p.family_list, Ui.delegate(p, drawFamily), .{ .row_height = row }).clicked) if (p.family_list.selected) |r| {
             const fam = gpa.dupe(u8, p.families.items[p.shown.items[r]]) catch return;
             gpa.free(p.spec.family);
             p.spec.family = fam;
             p.save(app);
         };
-        if (p.shown.items.len == 0) u.label(.{ .x = fl.x + 8, .y = fl.y + 8, .w = fl.w - 16, .h = u.smallH() }, "No family matches.", .{ .font = u.small_font });
+        if (p.shown.items.len == 0) u.label(.{ .x = fl.x + 8, .y = fl.y + 8, .w = fl.w - 16, .h = u.theme.metrics.small_height }, "No family matches.", .{ .font = u.theme.small });
 
-        var y = y0 + @divTrunc(field_h - u.lineH(), 2);
-        u.label(.{ .x = x, .y = y, .w = side_w, .h = u.lineH() }, "Style", .{});
-        y += u.lineH() + gap;
-        if (u.checkBox(Ui.id("font-bold", 0), .{ .x = x, .y = y, .w = side_w, .h = row }, "Bold", &p.spec.bold)) p.save(app);
+        var y = y0 + @divTrunc(field_h - u.theme.metrics.line_height, 2);
+        u.label(.{ .x = x, .y = y, .w = side_w, .h = u.theme.metrics.line_height }, "Style", .{});
+        y += u.theme.metrics.line_height + gap;
+        if (u.checkBox(Id.of("font-bold", 0), .{ .x = x, .y = y, .w = side_w, .h = row }, "Bold", &p.spec.bold)) p.save(app);
         y += row + 4;
-        if (u.checkBox(Ui.id("font-italic", 0), .{ .x = x, .y = y, .w = side_w, .h = row }, "Italic", &p.spec.italic)) p.save(app);
+        if (u.checkBox(Id.of("font-italic", 0), .{ .x = x, .y = y, .w = side_w, .h = row }, "Italic", &p.spec.italic)) p.save(app);
         y += row + 16;
-        u.label(.{ .x = x, .y = y, .w = side_w, .h = u.lineH() }, "Size", .{});
-        y += u.lineH() + gap;
+        u.label(.{ .x = x, .y = y, .w = side_w, .h = u.theme.metrics.line_height }, "Size", .{});
+        y += u.theme.metrics.line_height + gap;
         var size = nearestSize(p.spec.size);
-        if (u.popUp(Ui.id("font-size", 0), .{ .x = x, .y = y, .w = size_w, .h = field_h }, &size_names, &size, true)) {
+        if (try u.popUp(Id.of("font-size", 0), .{ .x = x, .y = y, .w = size_w, .h = field_h }, &size, .{ .items = &size_names })) {
             p.spec.size = sizes[size];
             p.save(app);
         }
-        u.label(.{ .x = x + size_w + 8, .y = y + @divTrunc(field_h - u.smallH(), 2), .w = unit_w, .h = u.smallH() }, if (p.role().apps) "points" else "pixels", .{ .font = u.small_font });
-        const button_h = u.buttonH();
+        u.label(.{ .x = x + size_w + 8, .y = y + @divTrunc(field_h - u.theme.metrics.small_height, 2), .w = unit_w, .h = u.theme.metrics.small_height }, if (p.role().apps) "points" else "pixels", .{ .font = u.theme.small });
+        const button_h = u.theme.metrics.button_height;
         const button_y = fl.y + fl.h - button_h;
 
-        if (u.button(Ui.id("font-default", 0), .{ .x = x, .y = button_y, .w = u.buttonW("Use Default", 140), .h = button_h }, "Use Default", true)) {
+        if (u.button(Id.of("font-default", 0), .{ .x = x, .y = button_y, .w = u.buttonWidth("Use Default", 140), .h = button_h }, "Use Default", .{})) {
             const r = p.role();
             const s = (if (r.apps) Spec.fromPango(gpa, r.default) else Spec.parse(gpa, r.default)).?;
             p.spec.deinit(gpa);
@@ -361,17 +361,21 @@ pub const Page = struct {
             p.save(app);
             p.filter();
         }
-        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.small_font, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else wings.black });
+        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.theme.small, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else u.theme.palette.black });
     }
 
-    fn drawRole(_: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {
-        const fh: i32 = @intCast(u.scr.normal_font.height);
-        u.text(u.scr.normal_font, r.x + 4, r.y + @divTrunc(r.h - fh, 2), wings.black, roles[i].label);
+    fn drawRole(_: *Page, u: *Ui, row: Ui.Row) void {
+        const i = row.index;
+        const r = row.rect;
+        const fh: i32 = @intCast(u.theme.fonts.normal.height);
+        u.text(u.theme.fonts.normal, r.x + 4, r.y + @divTrunc(r.h - fh, 2), u.theme.palette.black, roles[i].label);
     }
 
-    fn drawFamily(p: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {
-        const fh: i32 = @intCast(u.scr.normal_font.height);
-        u.text(u.scr.normal_font, r.x + 4, r.y + @divTrunc(r.h - fh, 2), wings.black, p.families.items[p.shown.items[i]]);
+    fn drawFamily(p: *Page, u: *Ui, row: Ui.Row) void {
+        const i = row.index;
+        const r = row.rect;
+        const fh: i32 = @intCast(u.theme.fonts.normal.height);
+        u.text(u.theme.fonts.normal, r.x + 4, r.y + @divTrunc(r.h - fh, 2), u.theme.palette.black, p.families.items[p.shown.items[i]]);
     }
 };
 

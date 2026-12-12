@@ -7,10 +7,10 @@
 const std = @import("std");
 const c = @import("c");
 const toolkit = @import("toolkit");
-const wings = toolkit.wings;
-const ui_mod = @import("../ui.zig");
-const Ui = ui_mod.Ui;
-const Rect = ui_mod.Rect;
+const ui = toolkit.ui;
+const Id = ui.Id;
+const Ui = ui.Context;
+const Rect = ui.Rect;
 const App = @import("../main.zig").App;
 
 /// NotificationPosition's values, and where each puts a notification on
@@ -46,72 +46,72 @@ pub const Page = struct {
         p.saved(app.store.write("NotificationPosition", positions[i]));
     }
 
-    pub fn pass(p: *Page, app: *App, area: Rect) void {
+    pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
 
-        const row = u.rowH();
-        const fh = u.fieldH();
+        const row = u.theme.metrics.row_height;
+        const fh = u.theme.metrics.field_height;
 
         // Whether they show, each with a hint below it.
         const show_hint = "Turn this off to use another notification program, such as mako.";
         const dnd_hint = "Only critical notifications, such as a low battery, are shown.";
         const hint_w = area.w - 48;
-        const show_h = @max(14, u.wrapH(u.small_font, hint_w, show_hint));
-        const dnd_h = @max(14, u.wrapH(u.small_font, hint_w, dnd_hint));
-        const y0 = area.y + u.frameTop() - 2;
+        const show_h = @max(14, u.wrapHeight(u.theme.small, hint_w, show_hint));
+        const dnd_h = @max(14, u.wrapHeight(u.theme.small, hint_w, dnd_hint));
+        const y0 = area.y + u.theme.metrics.frame_top - 2;
         const dy = y0 + row + show_h + 8;
         const gr: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = dy + row + dnd_h + 16 - area.y };
         u.frameBox(gr, "Notifications");
-        if (u.checkBox(Ui.id("nt-show", 0), .{ .x = gr.x + 12, .y = y0, .w = gr.w - 24, .h = row }, "Show notifications", &p.show))
+        if (u.checkBox(Id.of("nt-show", 0), .{ .x = gr.x + 12, .y = y0, .w = gr.w - 24, .h = row }, "Show notifications", &p.show))
             p.saved(app.store.writeBool("Notifications", p.show));
-        u.label(.{ .x = gr.x + 36, .y = y0 + row, .w = hint_w, .h = show_h }, show_hint, .{ .font = u.small_font, .wrap = true });
-        if (u.checkBox(Ui.id("nt-dnd", 0), .{ .x = gr.x + 12, .y = dy, .w = gr.w - 24, .h = row }, "Do Not Disturb", &p.dnd))
+        u.label(.{ .x = gr.x + 36, .y = y0 + row, .w = hint_w, .h = show_h }, show_hint, .{ .font = u.theme.small, .wrap = true });
+        if (u.checkBox(Id.of("nt-dnd", 0), .{ .x = gr.x + 12, .y = dy, .w = gr.w - 24, .h = row }, "Do Not Disturb", &p.dnd))
             p.saved(app.store.writeBool("NotificationDoNotDisturb", p.dnd));
-        u.label(.{ .x = gr.x + 36, .y = dy + row, .w = hint_w, .h = dnd_h }, dnd_hint, .{ .font = u.small_font, .wrap = true });
+        u.label(.{ .x = gr.x + 36, .y = dy + row, .w = hint_w, .h = dnd_h }, dnd_hint, .{ .font = u.theme.small, .wrap = true });
 
         // A note across the page's foot.
         const note = if (p.status.len > 0) p.status else "Click a notification to open it, or with the right button to dismiss it.";
-        const note_h = @max(u.smallH(), u.wrapH(u.small_font, area.w, note));
+        const note_h = @max(u.theme.metrics.small_height, u.wrapHeight(u.theme.small, area.w, note));
 
         // Where and how long.
         const pr: Rect = .{ .x = area.x, .y = gr.y + gr.h + 12, .w = area.w, .h = area.y + area.h - gr.y - gr.h - 12 - note_h - 4 };
         u.frameBox(pr, "Popups");
-        const screen: Rect = .{ .x = pr.x + 16, .y = pr.y + u.frameTop() + 4, .w = 200, .h = 125 };
+        const screen: Rect = .{ .x = pr.x + 16, .y = pr.y + u.theme.metrics.frame_top + 4, .w = 200, .h = 125 };
         p.picture(app, screen);
         const x = screen.x + screen.w + 24;
         const w = pr.x + pr.w - 12 - x;
-        const lw = @max(72, u.labelsW(&.{ "Position", "Show for" }) + 2);
-        u.label(.{ .x = x, .y = screen.y + @divTrunc(fh - u.lineH(), 2), .w = lw - 2, .h = u.lineH() }, "Position", .{});
-        if (u.popUp(Ui.id("nt-position", 0), .{ .x = x + lw, .y = screen.y, .w = w - lw, .h = fh }, &position_names, &p.position, true))
+        const lw = @max(72, u.labelsWidth(&.{ "Position", "Show for" }) + 2);
+        u.label(.{ .x = x, .y = screen.y + @divTrunc(fh - u.theme.metrics.line_height, 2), .w = lw - 2, .h = u.theme.metrics.line_height }, "Position", .{});
+        if (try u.popUp(Id.of("nt-position", 0), .{ .x = x + lw, .y = screen.y, .w = w - lw, .h = fh }, &p.position, .{ .items = &position_names }))
             p.setPosition(app, p.position);
         const ty = screen.y + fh + 18;
-        u.label(.{ .x = x, .y = ty + @divTrunc(row - u.lineH(), 2) + 1, .w = lw - 2, .h = u.lineH() }, "Show for", .{});
-        const secs_w = @max(64, u.labelW(u.small_font, "30 seconds"));
+        u.label(.{ .x = x, .y = ty + @divTrunc(row - u.theme.metrics.line_height, 2) + 1, .w = lw - 2, .h = u.theme.metrics.line_height }, "Show for", .{});
+        const secs_w = @max(64, u.labelWidth(u.theme.small, "30 seconds"));
         const sr: Rect = .{ .x = x + lw, .y = ty, .w = w - lw - secs_w - 6, .h = row };
-        if (u.settingSlider(Ui.id("nt-timeout", 0), sr, &p.timeout, 1, 30))
+        if (u.settingSlider(Id.of("nt-timeout", 0), sr, &p.timeout, .{ .min = 1, .max = 30 }))
             p.saved(app.store.writeInt("NotificationTimeout", @intFromFloat(@round(p.timeout))));
         var buf: [24]u8 = undefined;
         const secs: i32 = @intFromFloat(@round(p.timeout));
-        u.label(.{ .x = sr.x + sr.w + 6, .y = sr.y + @divTrunc(row - u.lineH(), 2) + 1, .w = secs_w, .h = u.lineH() }, std.fmt.bufPrint(&buf, "{d} second{s}", .{ secs, if (secs == 1) "" else "s" }) catch "", .{ .font = u.small_font });
+        u.label(.{ .x = sr.x + sr.w + 6, .y = sr.y + @divTrunc(row - u.theme.metrics.line_height, 2) + 1, .w = secs_w, .h = u.theme.metrics.line_height }, std.fmt.bufPrint(&buf, "{d} second{s}", .{ secs, if (secs == 1) "" else "s" }) catch "", .{ .font = u.theme.small });
         const hint = "Programs may ask for longer; critical notifications stay until you dismiss them.";
         const hy = ty + row + 8;
-        const hh = @max(28, u.wrapH(u.small_font, w, hint));
-        u.label(.{ .x = x, .y = hy, .w = w, .h = hh }, hint, .{ .font = u.small_font, .wrap = true });
+        const hh = @max(28, u.wrapHeight(u.theme.small, w, hint));
+        u.label(.{ .x = x, .y = hy, .w = w, .h = hh }, hint, .{ .font = u.theme.small, .wrap = true });
         // At the picture's foot, else below the hint.
-        const bh = u.buttonH();
+        const bh = u.theme.metrics.button_height;
         const by = @max(screen.y + screen.h - bh, hy + hh + 5);
-        if (u.button(Ui.id("nt-test", 0), .{ .x = x, .y = by, .w = @min(w, u.buttonW("Send a Test Notification", 180)), .h = bh }, "Send a Test Notification", true)) {
+        if (u.button(Id.of("nt-test", 0), .{ .x = x, .y = by, .w = @min(w, u.buttonWidth("Send a Test Notification", 180)), .h = bh }, "Send a Test Notification", .{})) {
             p.status = if (sendTest()) "" else "No notification service answered.";
         }
 
-        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.small_font, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else wings.black });
+        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.theme.small, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else u.theme.palette.black });
     }
 
     /// The screen, with a notification in each place it can go: the
     /// chosen one dark, the others outlined; clicking one chooses it.
     fn picture(p: *Page, app: *App, r: Rect) void {
         const u = &app.ui;
-        u.fill(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, wings.black);
+        u.fill(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 }, u.theme.palette.black);
         u.fill(r, .{ .r = 0x50, .g = 0x50, .b = 0x75 });
         const nw = 56;
         const nh = 18;
@@ -124,13 +124,13 @@ pub const Page = struct {
             const ny = if (cell[1] == 0) r.y + 6 else r.y + r.h - 6 - nh;
             const nr: Rect = .{ .x = nx, .y = ny, .w = nw, .h = nh };
             const on = p.position == i;
-            if (u.pressIn(Ui.id("nt-cell", i), nr) != null and !on) p.setPosition(app, i);
-            _ = u.released(Ui.id("nt-cell", i));
+            if (u.pressIn(Id.of("nt-cell", i), nr) != null and !on) p.setPosition(app, i);
+            _ = u.released(Id.of("nt-cell", i));
             if (on) {
-                u.fill(nr, wings.gray);
+                u.fill(nr, u.theme.palette.gray);
                 u.relief(nr, .raised);
-                u.fill(.{ .x = nx + 4, .y = ny + 5, .w = 30, .h = 3 }, wings.black);
-                u.fill(.{ .x = nx + 4, .y = ny + 11, .w = 44, .h = 2 }, wings.dark_gray);
+                u.fill(.{ .x = nx + 4, .y = ny + 5, .w = 30, .h = 3 }, u.theme.palette.black);
+                u.fill(.{ .x = nx + 4, .y = ny + 11, .w = 44, .h = 2 }, u.theme.palette.dark_gray);
             } else {
                 u.fill(nr, .{ .r = 0x68, .g = 0x68, .b = 0x8a });
                 u.relief(nr, .sunken);

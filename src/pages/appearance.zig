@@ -7,15 +7,15 @@
 
 const std = @import("std");
 const toolkit = @import("toolkit");
-const wings = toolkit.wings;
 const raster = toolkit.raster;
 const font = toolkit.font;
 const proplist = toolkit.proplist;
 const PropList = proplist.PropList;
 const theme_mod = toolkit.theme;
-const ui_mod = @import("../ui.zig");
-const Ui = ui_mod.Ui;
-const Rect = ui_mod.Rect;
+const ui = toolkit.ui;
+const Id = ui.Id;
+const Ui = ui.Context;
+const Rect = ui.Rect;
 const App = @import("../main.zig").App;
 const Store = @import("../store.zig").Store;
 const apps = @import("apps.zig");
@@ -33,7 +33,7 @@ const Entry = struct {
 /// The preview: images and text at places in it, drawn in order.
 const Preview = struct {
     images: std.ArrayList(struct { img: *raster.Image, r: Rect }) = .empty,
-    texts: std.ArrayList(struct { f: *font.WMFont, col: wings.Rgb, x: i32, y: i32, s: []u8 }) = .empty,
+    texts: std.ArrayList(struct { f: *font.WMFont, col: ui.Color, x: i32, y: i32, s: []u8 }) = .empty,
 
     fn deinit(p: *Preview) void {
         for (p.images.items) |i| i.img.release();
@@ -49,19 +49,19 @@ const Preview = struct {
         p.images.append(gpa, .{ .img = img, .r = r }) catch img.release();
     }
 
-    fn solid(p: *Preview, col: wings.Rgb, r: Rect) void {
+    fn solid(p: *Preview, col: ui.Color, r: Rect) void {
         const img = raster.Image.create(gpa, @intCast(@max(r.w, 1)), @intCast(@max(r.h, 1)), false) catch return;
         raster.clearImage(img, raster.Color.rgb(col.r, col.g, col.b));
         p.add(img, r);
     }
 
-    fn text(p: *Preview, f: *font.WMFont, col: wings.Rgb, x: i32, y: i32, s: []const u8) void {
+    fn text(p: *Preview, f: *font.WMFont, col: ui.Color, x: i32, y: i32, s: []const u8) void {
         const d = gpa.dupe(u8, s) catch return;
         p.texts.append(gpa, .{ .f = f.retain(), .col = col, .x = x, .y = y, .s = d }) catch gpa.free(d);
     }
 };
 
-fn rgb(col: theme_mod.Color) wings.Rgb {
+fn rgb(col: theme_mod.Color) ui.Color {
     const c8 = col.rgb8();
     return .{ .r = c8.red, .g = c8.green, .b = c8.blue };
 }
@@ -165,7 +165,7 @@ const window_choices = [_]Choice{
 
 pub const Page = struct {
     entries: std.ArrayList(Entry) = .empty,
-    list: Ui.ListState = .{},
+    list: ui.Context.ListState = .{},
     keep_fonts: bool = false,
     preview: Preview = .{},
     status: []const u8 = "",
@@ -412,7 +412,7 @@ pub const Page = struct {
     }
 
     fn openFont(app: *App, name: []const u8) *font.WMFont {
-        return (app.lib.createFont(name) catch null) orelse app.ui.scr.normal_font.retain();
+        return (app.lib.createFont(name) catch null) orelse app.ui.theme.fonts.normal.retain();
     }
 
     fn paintPreview(p: *Page, app: *App, t: *const theme_mod.Theme, dict: *PropList, loader: *PackLoader) void {
@@ -438,13 +438,13 @@ pub const Page = struct {
         const mx_font = openFont(app, t.menu_text_font);
         defer mx_font.release();
         const items = [_][]const u8{ "Terminal", "Workspaces", "Exit" };
-        var mw: i32 = wings.textWidth(mt_font, "Applications") + 12;
-        for (items) |name| mw = @max(mw, wings.textWidth(mx_font, name) + 12);
+        var mw: i32 = ui.textWidth(mt_font, "Applications") + 12;
+        for (items) |name| mw = @max(mw, ui.textWidth(mx_font, name) + 12);
         const mth: i32 = @as(i32, @intCast(mt_font.height)) + 6;
         const eh: i32 = @as(i32, @intCast(mx_font.height)) + 6;
         const mx = 12;
         const my = H - 12 - mth - 3 * eh;
-        pv.solid(wings.black, .{ .x = mx - 1, .y = my - 1, .w = mw + 2, .h = mth + 3 * eh + 2 });
+        pv.solid(.gray(0), .{ .x = mx - 1, .y = my - 1, .w = mw + 2, .h = mth + 3 * eh + 2 });
         if (t.menu_title_texture.render(gpa, @intCast(mw), @intCast(mth), .raised)) |img| pv.add(img, .{ .x = mx, .y = my, .w = mw, .h = mth }) else |_| {}
         pv.text(mt_font, rgb(t.menu_title_color), mx + 5, my + 3, "Applications");
         for (items, 0..) |name, i| {
@@ -471,11 +471,11 @@ pub const Page = struct {
         const resize = 7;
         pv.solid(rgb(if (state == 0) t.frame_focused_border_color else t.frame_border_color), .{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 2 });
         if (t.title_textures[state].render(gpa, @intCast(r.w), @intCast(th), .raised)) |img| pv.add(img, .{ .x = r.x, .y = r.y, .w = r.w, .h = th }) else |_| {}
-        pv.solid(wings.black, .{ .x = r.x, .y = r.y + th, .w = r.w, .h = 1 });
+        pv.solid(.gray(0), .{ .x = r.x, .y = r.y + th, .w = r.w, .h = 1 });
         pv.solid(.{ .r = 0xf4, .g = 0xf4, .b = 0xf0 }, .{ .x = r.x, .y = r.y + th + 1, .w = r.w, .h = r.h - th - resize - 2 });
-        pv.solid(wings.black, .{ .x = r.x, .y = r.y + r.h - resize - 1, .w = r.w, .h = 1 });
+        pv.solid(.gray(0), .{ .x = r.x, .y = r.y + r.h - resize - 1, .w = r.w, .h = 1 });
         if (t.resizebar_texture.render(gpa, @intCast(r.w), resize, .raised)) |img| pv.add(img, .{ .x = r.x, .y = r.y + r.h - resize, .w = r.w, .h = resize }) else |_| {}
-        const tw = wings.textWidth(title_font, title);
+        const tw = ui.textWidth(title_font, title);
         const tx = switch (t.justify) {
             .left => r.x + 6,
             .right => r.x + r.w - tw - 6,
@@ -493,19 +493,19 @@ pub const Page = struct {
         p.status = "";
     }
 
-    pub fn pass(p: *Page, app: *App, area: Rect) void {
+    pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
-        const row = u.rowH();
-        const field_h = u.fieldH();
-        const line_h = u.lineH();
-        const small_h = u.smallH();
-        const frame_top = u.frameTop();
+        const row = u.theme.metrics.row_height;
+        const field_h = u.theme.metrics.field_height;
+        const line_h = u.theme.metrics.line_height;
+        const small_h = u.theme.metrics.small_height;
+        const frame_top = u.theme.metrics.frame_top;
         const keep = "Keep my fonts when changing theme";
         // What a check box needs beside its text (see `checkW`).
-        const check_text = u.checkW("");
+        const check_text = u.checkWidth("");
         // The list narrows to leave the check box beside it one line.
-        const lr: Rect = .{ .x = area.x, .y = area.y, .w = @min(220, area.w - 16 - @max(preview_w, u.textW(null, keep) + check_text)), .h = 300 };
-        const res = u.list(Ui.id("theme-list", 0), lr, p.entries.items.len, row, &p.list, p, drawRow);
+        const lr: Rect = .{ .x = area.x, .y = area.y, .w = @min(220, area.w - 16 - @max(preview_w, u.textWidth(null, keep) + check_text)), .h = 300 };
+        const res = u.list(Id.of("theme-list", 0), lr, p.entries.items.len, &p.list, Ui.delegate(p, drawRow), .{ .row_height = row });
         if (res.clicked) if (p.list.selected) |i| {
             p.status = "";
             p.build(app, &p.entries.items[i]);
@@ -514,23 +514,23 @@ pub const Page = struct {
 
         // The preview.
         const pr: Rect = .{ .x = lr.x + lr.w + 16, .y = area.y, .w = preview_w, .h = preview_h };
-        u.fill(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, wings.black);
-        if (u.painting) {
+        u.fill(.{ .x = pr.x - 1, .y = pr.y - 1, .w = pr.w + 2, .h = pr.h + 2 }, u.theme.palette.black);
+        if (u.painting()) {
             for (p.preview.images.items) |im| u.image(im.img, .{ .x = pr.x + im.r.x, .y = pr.y + im.r.y, .w = im.r.w, .h = im.r.h });
             for (p.preview.texts.items) |tx| u.text(tx.f, pr.x + tx.x, pr.y + tx.y, tx.col, tx.s);
         }
         const side_w = area.x + area.w - pr.x;
         const caption = if (p.list.selected) |i| p.entries.items[i].name else "Current look";
         const cap_y = pr.y + pr.h + 6;
-        u.label(.{ .x = pr.x, .y = cap_y, .w = pr.w, .h = line_h }, caption, .{ .font = u.scr.bold_font, .alignment = .center });
+        u.label(.{ .x = pr.x, .y = cap_y, .w = pr.w, .h = line_h }, caption, .{ .font = u.theme.fonts.bold, .alignment = .center });
         // Its text wraps if it must.
         const check_y = cap_y + line_h + 12;
-        const check_h = @max(row, u.wrapH(null, side_w - check_text + 8, keep) + 5);
-        if (u.checkBox(Ui.id("theme-fonts", 0), .{ .x = pr.x, .y = check_y, .w = side_w, .h = check_h }, keep, &p.keep_fonts)) {
+        const check_h = @max(row, u.wrapHeight(null, side_w - check_text + 8, keep) + 5);
+        if (u.checkBox(Id.of("theme-fonts", 0), .{ .x = pr.x, .y = check_y, .w = side_w, .h = check_h }, keep, &p.keep_fonts)) {
             if (p.list.selected) |i| p.build(app, &p.entries.items[i]);
         }
         const status_y = check_y + check_h + 8;
-        if (p.status.len > 0) u.label(.{ .x = pr.x, .y = status_y, .w = side_w, .h = small_h }, p.status, .{ .font = u.small_font, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+        if (p.status.len > 0) u.label(.{ .x = pr.x, .y = status_y, .w = side_w, .h = small_h }, p.status, .{ .font = u.theme.small, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
 
         // The windows and the pointer, side by side, the windows' frame as
         // wide as its labels and pop-ups need; the icons below.
@@ -539,17 +539,17 @@ pub const Page = struct {
         var win_pop_w: i32 = 0;
         for (window_choices, 0..) |ch, i| {
             win_labels[i] = ch.label;
-            win_pop_w = u.popUpW(ch.names, win_pop_w);
+            win_pop_w = u.popUpWidth(ch.names, win_pop_w);
         }
-        const win_lw = @max(104, u.labelsW(&win_labels));
+        const win_lw = @max(104, u.labelsWidth(&win_labels));
         const half = @max(@divTrunc(area.w - 16, 2), win_lw + 2 + win_pop_w + 24);
 
         // The pointer's labels, and its note wrapped to the frame.
         const cr_x = area.x + half + 16;
         const cr_w = area.x + area.w - cr_x;
-        const ptr_lw = @max(50, u.labelsW(&.{ "Theme", "Size" }));
+        const ptr_lw = @max(50, u.labelsWidth(&.{ "Theme", "Size" }));
         const ptr_note = "Programs already running keep the pointer they loaded.";
-        const ptr_note_h = @max(28, u.wrapH(u.small_font, cr_w - 24, ptr_note));
+        const ptr_note_h = @max(28, u.wrapHeight(u.theme.small, cr_w - 24, ptr_note));
         const bh = @max(frame_top + 3 * field_h + 2 * 8 + 20, frame_top + 2 * (field_h + 8) + 2 + ptr_note_h + 8);
 
         const wr: Rect = .{ .x = area.x, .y = by, .w = half, .h = bh };
@@ -557,7 +557,7 @@ pub const Page = struct {
         for (window_choices, 0..) |ch, i| {
             const y = wr.y + frame_top + @as(i32, @intCast(i)) * (field_h + 8);
             u.label(.{ .x = wr.x + 12, .y = y + @divTrunc(field_h - line_h, 2), .w = win_lw, .h = line_h }, ch.label, .{});
-            if (u.popUp(Ui.id("window-style", i), .{ .x = wr.x + 12 + win_lw + 2, .y = y, .w = wr.w - 24 - win_lw - 2, .h = field_h }, ch.names, &p.window_style[i], true)) {
+            if (try u.popUp(Id.of("window-style", i), .{ .x = wr.x + 12 + win_lw + 2, .y = y, .w = wr.w - 24 - win_lw - 2, .h = field_h }, &p.window_style[i], .{ .items = ch.names })) {
                 app.store.write(ch.key, ch.values[p.window_style[i]]) catch {
                     p.status = "Could not save the window style.";
                 };
@@ -574,7 +574,7 @@ pub const Page = struct {
         const cy = cr.y + frame_top;
         const px = cr.x + 12 + ptr_lw + 2;
         u.label(.{ .x = cr.x + 12, .y = cy + @divTrunc(field_h - line_h, 2), .w = ptr_lw, .h = line_h }, "Theme", .{});
-        if (u.popUp(Ui.id("cursor-theme", 0), .{ .x = px, .y = cy, .w = cr.x + cr.w - 12 - px, .h = field_h }, names.items, &p.cursor_theme, true)) {
+        if (try u.popUp(Id.of("cursor-theme", 0), .{ .x = px, .y = cy, .w = cr.x + cr.w - 12 - px, .h = field_h }, &p.cursor_theme, .{ .items = names.items })) {
             const v = if (p.cursor_theme == 0) "\"\"" else std.fmt.allocPrint(gpa, "\"{s}\"", .{p.cursor_themes.items[p.cursor_theme - 1]}) catch return;
             defer if (p.cursor_theme != 0) gpa.free(v);
             app.store.write("CursorTheme", v) catch {
@@ -582,40 +582,42 @@ pub const Page = struct {
             };
         }
         const sy = cy + field_h + 8;
-        const size_w = u.popUpW(&cursor_size_names, 100);
+        const size_w = u.popUpWidth(&cursor_size_names, 100);
         u.label(.{ .x = cr.x + 12, .y = sy + @divTrunc(field_h - line_h, 2), .w = ptr_lw, .h = line_h }, "Size", .{});
-        if (u.popUp(Ui.id("cursor-size", 0), .{ .x = px, .y = sy, .w = size_w, .h = field_h }, &cursor_size_names, &p.cursor_size, true)) {
+        if (try u.popUp(Id.of("cursor-size", 0), .{ .x = px, .y = sy, .w = size_w, .h = field_h }, &p.cursor_size, .{ .items = &cursor_size_names })) {
             var buf: [16]u8 = undefined;
             app.store.write("CursorSize", std.fmt.bufPrint(&buf, "{d}", .{cursor_sizes[p.cursor_size]}) catch "0") catch {
                 p.status = "Could not save the pointer size.";
             };
         }
-        u.label(.{ .x = cr.x + 12, .y = sy + field_h + 10, .w = cr.w - 24, .h = ptr_note_h }, ptr_note, .{ .font = u.small_font, .wrap = true });
+        u.label(.{ .x = cr.x + 12, .y = sy + field_h + 10, .w = cr.w - 24, .h = ptr_note_h }, ptr_note, .{ .font = u.theme.small, .wrap = true });
 
         const icon_note = "Used by the file manager and GTK programs. Some programs show the new icons only when next started.";
-        const icon_note_h = @max(28, u.wrapH(u.small_font, area.w - 24, icon_note) + 4);
+        const icon_note_h = @max(28, u.wrapHeight(u.theme.small, area.w - 24, icon_note) + 4);
         const ir: Rect = .{ .x = area.x, .y = by + bh + 12, .w = area.w, .h = frame_top + field_h + 10 + icon_note_h + 2 };
         u.frameBox(ir, "Icons");
         names.clearRetainingCapacity();
         names.append(gpa, "Default") catch {};
         for (p.icon_themes.items) |t| names.append(gpa, t.name) catch {};
         const iy = ir.y + frame_top;
-        const icon_lw = @max(50, u.labelW(null, "Theme"));
+        const icon_lw = @max(50, u.labelWidth(null, "Theme"));
         u.label(.{ .x = ir.x + 12, .y = iy + @divTrunc(field_h - line_h, 2), .w = icon_lw, .h = line_h }, "Theme", .{});
-        if (u.popUp(Ui.id("icon-theme", 0), .{ .x = ir.x + 12 + icon_lw + 2, .y = iy, .w = half - 24 - icon_lw - 2, .h = field_h }, names.items, &p.icon_theme, true)) {
+        if (try u.popUp(Id.of("icon-theme", 0), .{ .x = ir.x + 12 + icon_lw + 2, .y = iy, .w = half - 24 - icon_lw - 2, .h = field_h }, &p.icon_theme, .{ .items = names.items })) {
             p.status = "";
             p.saveIconTheme(app);
         }
-        u.label(.{ .x = ir.x + 12, .y = iy + field_h + 10, .w = ir.w - 24, .h = icon_note_h }, icon_note, .{ .font = u.small_font, .wrap = true });
+        u.label(.{ .x = ir.x + 12, .y = iy + field_h + 10, .w = ir.w - 24, .h = icon_note_h }, icon_note, .{ .font = u.theme.small, .wrap = true });
     }
 
-    fn drawRow(p: *Page, u: *Ui, i: usize, r: Rect, _: bool) void {
+    fn drawRow(p: *Page, u: *Ui, row: Ui.Row) void {
+        const i = row.index;
+        const r = row.rect;
         const e = p.entries.items[i];
-        const fh: i32 = @intCast(u.scr.normal_font.height);
-        u.text(u.scr.normal_font, r.x + 4, r.y + @divTrunc(r.h - fh, 2), wings.black, e.name);
+        const fh: i32 = @intCast(u.theme.fonts.normal.height);
+        u.text(u.theme.fonts.normal, r.x + 4, r.y + @divTrunc(r.h - fh, 2), u.theme.palette.black, e.name);
         if (e.pack) {
-            const w = wings.textWidth(u.small_font, "theme");
-            u.text(u.small_font, r.x + r.w - w - 6, r.y + @divTrunc(r.h - @as(i32, @intCast(u.small_font.height)), 2), wings.dark_gray, "theme");
+            const w = ui.textWidth(u.theme.small, "theme");
+            u.text(u.theme.small, r.x + r.w - w - 6, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.dark_gray, "theme");
         }
     }
 };

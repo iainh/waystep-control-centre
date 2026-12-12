@@ -8,12 +8,12 @@ const std = @import("std");
 const c = @import("c");
 const toolkit = @import("toolkit");
 const build_options = @import("build_options");
-const wings = toolkit.wings;
 const raster = toolkit.raster;
 const Window = @import("window.zig");
-const ui_mod = @import("ui.zig");
-const Ui = ui_mod.Ui;
-const Rect = ui_mod.Rect;
+const ui = toolkit.ui;
+const Id = ui.Id;
+const Ui = ui.Context;
+const Rect = ui.Rect;
 const Store = @import("store.zig").Store;
 const Displays = @import("pages/displays.zig").Page;
 const Background = @import("pages/background.zig").Page;
@@ -36,7 +36,7 @@ const base_width = 760;
 const base_height = 696;
 const min_sidebar_w = 168;
 const page_w = base_width - min_sidebar_w;
-const sidebar_back: wings.Rgb = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc };
+const sidebar_back: ui.Color = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc };
 const min_row_h = 52;
 /// The section icons' size, and where the titles start in a row.
 const icon_size = 48;
@@ -106,9 +106,9 @@ pub const App = struct {
     /// its icon, and rows tall enough for the icon or the title. The page
     /// keeps its width, so the window grows with the sidebar.
     fn layout(app: *App) void {
-        const f = app.ui.scr.bold_font;
+        const f = app.ui.theme.fonts.bold;
         var widest: i32 = 0;
-        for (sections) |s| widest = @max(widest, wings.textWidth(f, s.short orelse s.title));
+        for (sections) |s| widest = @max(widest, ui.textWidth(f, s.short orelse s.title));
         // Row inset 8, title at 64 in the row, 10 after the title, and
         // the row ends 10 before the sidebar's edge.
         app.sidebar_w = @max(min_sidebar_w, 8 + title_x + widest + 10 + 10);
@@ -120,17 +120,17 @@ pub const App = struct {
 
     /// Makes the fonts for the desktop's font and lays the window out for
     /// them: enlarged as far as the screen allows, the font making up the
-    /// rest (see `wings.FontConfig.zoom`).
+    /// rest (see `ui.FontConfig.zoom`).
     fn fitFonts(app: *App) !void {
         const cfg = fontConfig(&app.store);
         var z = app.win.fitZoom(cfg.zoom());
-        try app.ui.setFonts(app.lib, cfg.atZoom(z));
+        try app.ui.theme.setFonts(app.lib, cfg.atZoom(z));
         app.layout();
         // A wider window may no longer fit at that zoom.
         const fit = app.win.fitZoom(cfg.zoom());
         if (fit != z) {
             z = fit;
-            try app.ui.setFonts(app.lib, cfg.atZoom(z));
+            try app.ui.theme.setFonts(app.lib, cfg.atZoom(z));
             app.layout();
         }
         app.win.setZoom(z);
@@ -154,11 +154,11 @@ pub const App = struct {
 
     /// Draws the window in the desktop's font as it is now, as GTK
     /// programs follow a change to it: the layout is enlarged to fit a
-    /// larger font (see `wings.FontConfig.zoom`).
+    /// larger font (see `ui.FontConfig.zoom`).
     pub fn reloadFonts(app: *App) void {
         app.fitFonts() catch return;
-        const f = app.ui.scr.normal_font;
-        for ([_]*wings.TextField{ &app.fonts.search, &app.bluetooth.field, &app.network.password, &app.lock.command }) |t| t.setFont(f);
+        const f = app.ui.theme.fonts.normal;
+        for ([_]*ui.TextField{ &app.fonts.search, &app.bluetooth.field, &app.network.password, &app.lock.command }) |t| t.setFont(f);
         // The page shows the font as it is now, its sample at the new zoom.
         app.fonts.select(app);
         app.redraw();
@@ -171,51 +171,49 @@ pub const App = struct {
         if (app.gtk.changed(gpa, st.io, st.env, st.home())) app.reloadFonts();
     }
 
-    fn pass(app: *App) void {
+    fn pass(app: *App) !void {
         const u = &app.ui;
         // The sidebar, a shade darker than the page.
         const sidebar_w = app.sidebar_w;
         const row_h = app.row_h;
         const height = app.height;
         u.fill(.{ .w = sidebar_w, .h = height }, sidebar_back);
-        u.fill(.{ .x = sidebar_w, .w = app.width - sidebar_w, .h = height }, wings.gray);
-        if (u.painting) {
-            wings.line(u.cv(), sidebar_w - 2, 0, sidebar_w - 2, height, wings.shade);
-            wings.line(u.cv(), sidebar_w - 1, 0, sidebar_w - 1, height, wings.white);
-        }
+        u.fill(.{ .x = sidebar_w, .w = app.width - sidebar_w, .h = height }, u.theme.palette.gray);
+        u.fill(.{ .x = sidebar_w - 2, .w = 1, .h = height }, u.theme.palette.shade);
+        u.fill(.{ .x = sidebar_w - 1, .w = 1, .h = height }, u.theme.palette.white);
         for (sections, 0..) |s, i| {
             const r: Rect = .{ .x = 8, .y = 12 + @as(i32, @intCast(i)) * (row_h + 4), .w = sidebar_w - 18, .h = row_h };
             const sel = app.current == s.section;
-            if (u.pressIn(Ui.id("section", i), r) != null and !sel) {
+            if (u.pressIn(Id.of("section", i), r) != null and !sel) {
                 app.current = s.section;
                 app.leavePages();
             }
-            _ = u.released(Ui.id("section", i));
+            _ = u.released(Id.of("section", i));
             if (sel) {
-                u.fill(r, wings.selection_back);
-                if (u.painting) wings.rectangle(u.cv(), r.x, r.y, r.w - 1, r.h - 1, wings.selection_edge);
+                u.fill(r, u.theme.palette.selection);
+                if (u.painting()) u.canvas().outline(r, u.theme.palette.selection_edge);
             }
             u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + @divTrunc(row_h - icon_size, 2), .w = icon_size, .h = icon_size });
-            const fh: i32 = @intCast(u.scr.bold_font.height);
-            u.text(u.scr.bold_font, r.x + title_x, r.y + @divTrunc(row_h - fh, 2), wings.black, s.short orelse s.title);
+            const fh: i32 = @intCast(u.theme.fonts.bold.height);
+            u.text(u.theme.fonts.bold, r.x + title_x, r.y + @divTrunc(row_h - fh, 2), u.theme.palette.black, s.short orelse s.title);
         }
         // The page.
         const title = sections[@backingInt(app.current)].title;
-        u.text(u.title_font, sidebar_w + 20, 16, wings.black, title);
+        u.text(u.theme.title, sidebar_w + 20, 16, u.theme.palette.black, title);
         const area = app.pageArea();
         switch (app.current) {
-            .displays => app.displays.pass(app, area),
-            .background => app.background.pass(app, area),
-            .appearance => app.appearance.pass(app, area),
-            .fonts => app.fonts.pass(app, area),
-            .keyboard => app.keyboard.pass(app, area),
-            .mouse => app.mouse.pass(app, area),
-            .network => app.network.pass(app, area),
-            .bluetooth => app.bluetooth.pass(app, area),
-            .sound => app.sound.pass(app, area),
-            .notifications => app.notifications.pass(app, area),
-            .lock => app.lock.pass(app, area),
-            .apps => app.apps.pass(app, area),
+            .displays => try app.displays.pass(app, area),
+            .background => try app.background.pass(app, area),
+            .appearance => try app.appearance.pass(app, area),
+            .fonts => try app.fonts.pass(app, area),
+            .keyboard => try app.keyboard.pass(app, area),
+            .mouse => try app.mouse.pass(app, area),
+            .network => try app.network.pass(app, area),
+            .bluetooth => try app.bluetooth.pass(app, area),
+            .sound => try app.sound.pass(app, area),
+            .notifications => try app.notifications.pass(app, area),
+            .lock => try app.lock.pass(app, area),
+            .apps => try app.apps.pass(app, area),
         }
     }
 
@@ -226,40 +224,38 @@ pub const App = struct {
         app.network.leave();
     }
 
-    fn paint(ctx: *anyopaque, frame: *Window.Frame) void {
+    fn paint(ctx: *anyopaque, p: *ui.Paint) void {
         const app: *App = @ptrCast(@alignCast(ctx));
-        app.ui.begin(.none, frame);
-        app.pass();
+        app.ui.begin(.none, p.surface());
+        app.pass() catch |e| std.log.err("drawing the window: {t}", .{e});
         app.ui.end();
         app.ui.changed = false;
     }
 
-    fn overlay(ctx: *anyopaque, frame: *Window.Frame) ?[4]i32 {
+    fn overlay(ctx: *anyopaque, p: *ui.Paint) ?ui.Rect {
         const app: *App = @ptrCast(@alignCast(ctx));
-        return app.ui.overlay(frame);
+        return app.ui.overlay(p.surface());
     }
 
     fn input(ctx: *anyopaque, ev: Window.Input) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         const u = &app.ui;
-        const e: ui_mod.Event = switch (ev) {
+        const e: ui.Event = switch (ev) {
             .motion => |m| blk: {
-                u.mx = m.x;
-                u.my = m.y;
+                u.pointer = .{ .x = m.x, .y = m.y };
                 break :blk .motion;
             },
             .leave => blk: {
-                u.mx = -1;
-                u.my = -1;
+                u.pointer = .{ .x = -1, .y = -1 };
                 break :blk .motion;
             },
             .press => |p| .{ .press = .{ .button = p.button, .time = p.time } },
             .release => |r| .{ .release = r.button },
             .scroll => |s| .{ .scroll = s.steps },
-            .key => |k| .{ .key = .{ .sym = k.sym, .mods = k.mods, .utf8 = k.utf8 } },
+            .key => |k| .{ .key = .{ .key = .fromKeysym(k.sym, k.utf8), .mods = k.mods } },
         };
         u.begin(e, null);
-        app.pass();
+        app.pass() catch |err| std.log.err("handling input: {t}", .{err});
         u.end();
         if (u.changed or e != .motion) app.win.redraw();
         u.changed = false;
@@ -295,7 +291,7 @@ pub const App = struct {
 };
 
 /// An XPM icon flattened onto `back`.
-fn loadIcon(data: []const u8, back: wings.Rgb) !*raster.Image {
+fn loadIcon(data: []const u8, back: ui.Color) !*raster.Image {
     const icon = try raster.loadXpm(gpa, data);
     defer icon.release();
     const img = try raster.Image.create(gpa, icon.width, icon.height, false);
@@ -307,9 +303,9 @@ fn loadIcon(data: []const u8, back: wings.Rgb) !*raster.Image {
 /// The desktop's font from GTK's settings, as GTK and Qt programs draw
 /// with; else WINGs' SystemFont, BoldSystemFont and DefaultFontSize from
 /// WMGLOBAL.
-pub fn fontConfig(store: *Store) wings.FontConfig {
+pub fn fontConfig(store: *Store) ui.FontConfig {
     if (toolkit.gtk_settings.fontConfig(gpa, store.io, store.env, store.home())) |g| return g;
-    var cfg: wings.FontConfig = .{};
+    var cfg: ui.FontConfig = .{};
     if (store.read("WMGLOBAL", "SystemFont")) |v| {
         defer v.release();
         if (v.getString()) |s| cfg.system_font = gpa.dupe(u8, s) catch cfg.system_font;
@@ -367,13 +363,13 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
     app.gtk = .init(gpa, init.io, init.environ_map, app.store.home());
     app.current = start;
-    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, sidebar_back), try loadIcon(s.icon, wings.selection_back) };
+    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, sidebar_back), try loadIcon(s.icon, ui.Palette.default.selection) };
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
     app.wake_fd = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);
     app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "WayStep Control Centre", "waystep-control-centre", base_width, base_height);
     // Made for WINGs' default font, then for the desktop's.
-    app.ui = try Ui.init(app.lib, .{});
+    app.ui = try Ui.init(gpa, app.lib, .{});
     try app.fitFonts();
     app.displays = Displays.init(app);
     app.background = Background.init(app);

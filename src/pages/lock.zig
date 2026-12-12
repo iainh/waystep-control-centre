@@ -8,10 +8,10 @@
 const std = @import("std");
 const c = @import("c");
 const toolkit = @import("toolkit");
-const wings = toolkit.wings;
-const ui_mod = @import("../ui.zig");
-const Ui = ui_mod.Ui;
-const Rect = ui_mod.Rect;
+const ui = toolkit.ui;
+const Id = ui.Id;
+const Ui = ui.Context;
+const Rect = ui.Rect;
 const App = @import("../main.zig").App;
 
 const gpa = std.heap.c_allocator;
@@ -58,7 +58,7 @@ pub const Page = struct {
     lock_sel: usize = 0,
     lock: bool,
     on_suspend: bool,
-    command: wings.TextField,
+    command: ui.TextField,
     /// The locker field had the keyboard in the last pass.
     editing: bool = false,
     found: bool = true,
@@ -69,13 +69,13 @@ pub const Page = struct {
         var p: Page = .{
             .lock = s.readBool("ScreenLock", true),
             .on_suspend = s.readBool("LockOnSuspend", true),
-            .command = wings.TextField.init(app.ui.scr.normal_font, .{ .h = 22 }),
+            .command = ui.TextField.init(app.ui.theme.fonts.normal, .{ .h = 22 }),
         };
         p.blank_sel = p.blank.index(s.readInt("ScreenBlankDelay", 300));
         p.lock_sel = p.lock_delay.index(s.readInt("ScreenLockDelay", 0));
         const cmd = s.readString(gpa, "LockCommand");
         defer if (cmd) |x| gpa.free(x);
-        p.command.setText(cmd orelse "waystep-lock -f");
+        p.command.setText(gpa, cmd orelse "waystep-lock -f") catch {};
         p.found = installed(app, p.command.text.items);
         return p;
     }
@@ -92,82 +92,82 @@ pub const Page = struct {
         p.saved(app.store.writePl("LockCommand", v));
     }
 
-    pub fn pass(p: *Page, app: *App, area: Rect) void {
+    pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
         var items_buf: [12][]const u8 = undefined;
 
-        const row = u.rowH();
-        const fh = u.fieldH();
-        const lh = u.lineH();
+        const row = u.theme.metrics.row_height;
+        const fh = u.theme.metrics.field_height;
+        const lh = u.theme.metrics.line_height;
 
         // Blanking.
         const bx = area.x + 12;
-        const by = area.y + u.frameTop();
-        const bw = @max(174, u.labelW(null, "Blank the screen after") + 4);
+        const by = area.y + u.theme.metrics.frame_top;
+        const bw = @max(174, u.labelWidth(null, "Blank the screen after") + 4);
         const blank_hint = "without using the keyboard or mouse. Video players keep it on while they play.";
         const bhy = by + fh + 8;
-        const bhh = @max(14, u.wrapH(u.small_font, area.w - 24, blank_hint));
+        const bhh = @max(14, u.wrapHeight(u.theme.small, area.w - 24, blank_hint));
         const br: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = bhy + bhh + 12 - area.y };
         u.frameBox(br, "Blank Screen");
         u.label(.{ .x = bx, .y = by + @divTrunc(fh - lh, 2), .w = bw - 4, .h = lh }, "Blank the screen after", .{});
         const blank_items = p.blank.items(&items_buf);
-        if (u.popUp(Ui.id("lk-blank", 0), .{ .x = bx + bw, .y = by, .w = u.popUpW(blank_items, 180), .h = fh }, blank_items, &p.blank_sel, true)) if (p.blank_sel < blank_values.len) {
+        if (try u.popUp(Id.of("lk-blank", 0), .{ .x = bx + bw, .y = by, .w = u.popUpWidth(blank_items, 180), .h = fh }, &p.blank_sel, .{ .items = blank_items })) if (p.blank_sel < blank_values.len) {
             p.saved(app.store.writeInt("ScreenBlankDelay", blank_values[p.blank_sel]));
             p.blank_sel = p.blank.index(blank_values[p.blank_sel]);
         };
-        u.label(.{ .x = bx, .y = bhy, .w = br.w - 24, .h = bhh }, blank_hint, .{ .font = u.small_font, .wrap = true });
+        u.label(.{ .x = bx, .y = bhy, .w = br.w - 24, .h = bhh }, blank_hint, .{ .font = u.theme.small, .wrap = true });
 
         // A note across the page's foot.
         const note = if (p.status.len > 0) p.status else "Changes apply at once.";
-        const note_h = @max(u.smallH(), u.wrapH(u.small_font, area.w, note));
+        const note_h = @max(u.theme.metrics.small_height, u.wrapHeight(u.theme.small, area.w, note));
 
         // Locking.
         const lr: Rect = .{ .x = area.x, .y = br.y + br.h + 12, .w = area.w, .h = area.y + area.h - br.y - br.h - 12 - note_h - 4 };
         u.frameBox(lr, "Lock");
         const x = lr.x + 12;
-        const y0 = lr.y + u.frameTop() - 2;
-        if (u.checkBox(Ui.id("lk-auto", 0), .{ .x = x, .y = y0, .w = lr.w - 24, .h = row }, "Lock the screen automatically", &p.lock))
+        const y0 = lr.y + u.theme.metrics.frame_top - 2;
+        if (u.checkBox(Id.of("lk-auto", 0), .{ .x = x, .y = y0, .w = lr.w - 24, .h = row }, "Lock the screen automatically", &p.lock))
             p.saved(app.store.writeBool("ScreenLock", p.lock));
         const never = p.blank_sel < blank_values.len and blank_values[p.blank_sel] == 0;
         const dy = y0 + row + 6;
-        const dl = @max(150, u.labelW(null, "Lock") + 2);
+        const dl = @max(150, u.labelWidth(null, "Lock") + 2);
         const lock_items = p.lock_delay.items(&items_buf);
-        const dw = u.popUpW(lock_items, 180);
-        u.label(.{ .x = x + 24, .y = dy + @divTrunc(fh - lh, 2), .w = dl, .h = lh }, "Lock", .{ .color = if (p.lock and !never) wings.black else wings.dark_gray });
-        if (u.popUp(Ui.id("lk-delay", 0), .{ .x = x + 24 + dl, .y = dy, .w = dw, .h = fh }, lock_items, &p.lock_sel, p.lock and !never)) if (p.lock_sel < lock_values.len) {
+        const dw = u.popUpWidth(lock_items, 180);
+        u.label(.{ .x = x + 24, .y = dy + @divTrunc(fh - lh, 2), .w = dl, .h = lh }, "Lock", .{ .color = if (p.lock and !never) u.theme.palette.black else u.theme.palette.dark_gray });
+        if (try u.popUp(Id.of("lk-delay", 0), .{ .x = x + 24 + dl, .y = dy, .w = dw, .h = fh }, &p.lock_sel, .{ .items = lock_items, .enabled = p.lock and !never })) if (p.lock_sel < lock_values.len) {
             p.saved(app.store.writeInt("ScreenLockDelay", lock_values[p.lock_sel]));
             p.lock_sel = p.lock_delay.index(lock_values[p.lock_sel]);
         };
         // Beside the pop-up, else below it, where room is kept for it.
         const never_text = "The screen never blanks.";
         const nx = x + 24 + dl + dw + 10;
-        const beside = nx + u.labelW(u.small_font, never_text) <= lr.x + lr.w - 12;
-        const sy = dy + fh + 12 + if (beside) 0 else u.smallH() + 2;
+        const beside = nx + u.labelWidth(u.theme.small, never_text) <= lr.x + lr.w - 12;
+        const sy = dy + fh + 12 + if (beside) 0 else u.theme.metrics.small_height + 2;
         if (never and p.lock) {
             if (beside)
-                u.label(.{ .x = nx, .y = dy + @divTrunc(fh - u.smallH(), 2), .w = lr.x + lr.w - 12 - nx, .h = u.smallH() }, never_text, .{ .font = u.small_font })
+                u.label(.{ .x = nx, .y = dy + @divTrunc(fh - u.theme.metrics.small_height, 2), .w = lr.x + lr.w - 12 - nx, .h = u.theme.metrics.small_height }, never_text, .{ .font = u.theme.small })
             else
-                u.label(.{ .x = x + 24 + dl, .y = dy + fh + 2, .w = lr.x + lr.w - 12 - (x + 24 + dl), .h = u.smallH() }, never_text, .{ .font = u.small_font });
+                u.label(.{ .x = x + 24 + dl, .y = dy + fh + 2, .w = lr.x + lr.w - 12 - (x + 24 + dl), .h = u.theme.metrics.small_height }, never_text, .{ .font = u.theme.small });
         }
-        if (u.checkBox(Ui.id("lk-suspend", 0), .{ .x = x, .y = sy, .w = lr.w - 24, .h = row }, "Lock before the computer sleeps", &p.on_suspend))
+        if (u.checkBox(Id.of("lk-suspend", 0), .{ .x = x, .y = sy, .w = lr.w - 24, .h = row }, "Lock before the computer sleeps", &p.on_suspend))
             p.saved(app.store.writeBool("LockOnSuspend", p.on_suspend));
 
         // The locker.
         const cy = sy + row + 16;
-        const kw = @max(62, u.labelW(null, "Locker") + 2);
+        const kw = @max(62, u.labelWidth(null, "Locker") + 2);
         u.label(.{ .x = x, .y = cy + @divTrunc(fh - lh, 2) + 1, .w = kw - 2, .h = lh }, "Locker", .{});
-        const res = u.textField(Ui.id("lk-command", 0), &p.command, .{ .x = x + kw, .y = cy, .w = lr.w - 24 - kw, .h = fh });
+        const res = try u.textField(Id.of("lk-command", 0), &p.command, .{ .x = x + kw, .y = cy, .w = lr.w - 24 - kw, .h = fh }, .{});
         // Saved when Return is pressed or the field loses the keyboard.
-        if (res == .submitted or (p.editing and !p.command.focused)) p.saveCommand(app);
-        p.editing = p.command.focused;
+        if (res == .submitted or (p.editing and !u.focused(Id.of("lk-command", 0)))) p.saveCommand(app);
+        p.editing = u.focused(Id.of("lk-command", 0));
         const hint = if (!p.found) "This program is not installed, so WayStep cannot lock the screen. Install waystep-lock, or name another locker." else "A locker that uses the Wayland session lock, such as waystep-lock -f or swaylock -f.";
         const hw = lr.w - 24 - kw;
-        u.label(.{ .x = x + kw, .y = cy + fh + 4, .w = hw, .h = @max(28, u.wrapH(u.small_font, hw, hint)) }, hint, .{ .font = u.small_font, .wrap = true, .color = if (p.found) wings.black else .{ .r = 0x90, .g = 0, .b = 0 } });
-        const bh = u.buttonH();
-        if (u.button(Ui.id("lk-now", 0), .{ .x = x, .y = lr.y + lr.h - 12 - bh, .w = u.buttonW("Lock Now", 120), .h = bh }, "Lock Now", p.found))
+        u.label(.{ .x = x + kw, .y = cy + fh + 4, .w = hw, .h = @max(28, u.wrapHeight(u.theme.small, hw, hint)) }, hint, .{ .font = u.theme.small, .wrap = true, .color = if (p.found) u.theme.palette.black else .{ .r = 0x90, .g = 0, .b = 0 } });
+        const bh = u.theme.metrics.button_height;
+        if (u.button(Id.of("lk-now", 0), .{ .x = x, .y = lr.y + lr.h - 12 - bh, .w = u.buttonWidth("Lock Now", 120), .h = bh }, "Lock Now", .{ .enabled = p.found }))
             p.status = if (lockSession()) "" else "logind did not lock the session.";
 
-        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.small_font, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else wings.black });
+        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.theme.small, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else u.theme.palette.black });
     }
 };
 

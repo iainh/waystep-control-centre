@@ -10,11 +10,11 @@
 
 const std = @import("std");
 const toolkit = @import("toolkit");
-const wings = toolkit.wings;
 const PropList = toolkit.proplist.PropList;
-const ui_mod = @import("../ui.zig");
-const Ui = ui_mod.Ui;
-const Rect = ui_mod.Rect;
+const ui = toolkit.ui;
+const Id = ui.Id;
+const Ui = ui.Context;
+const Rect = ui.Rect;
 const App = @import("../main.zig").App;
 const outputs_mod = @import("../outputs.zig");
 const Outputs = outputs_mod.Outputs;
@@ -140,11 +140,11 @@ pub const Page = struct {
         p.status = "Kept and saved.";
     }
 
-    pub fn pass(p: *Page, app: *App, area: Rect) void {
+    pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
         const o = p.outputs orelse {
             const msg = "This session does not let programs change the displays (wlr-output-management). Run the control centre inside WayStep.";
-            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = @max(60, u.wrapH(null, area.w, msg)) }, msg, .{ .wrap = true });
+            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = @max(60, u.wrapHeight(null, area.w, msg)) }, msg, .{ .wrap = true });
             return;
         };
         if (p.pending.items.len != o.heads.items.len or (o.changed and !p.edited and p.countdown == 0 and p.drag == null)) {
@@ -166,14 +166,14 @@ pub const Page = struct {
             else => {},
         };
         if (o.heads.items.len == 0) {
-            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = u.lineH() }, "No displays.", .{});
+            u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = u.theme.metrics.line_height }, "No displays.", .{});
             return;
         }
         p.selected = @min(p.selected, o.heads.items.len - 1);
 
         const arr: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = 180 };
         p.arrangement(app, o, arr);
-        p.settings(app, o, .{ .x = area.x, .y = arr.y + arr.h + 12, .w = area.w, .h = area.y + area.h - arr.y - arr.h - 12 });
+        try p.settings(app, o, .{ .x = area.x, .y = arr.y + arr.h + 12, .w = area.w, .h = area.y + area.h - arr.y - arr.h - 12 });
     }
 
     fn view(p: *Page, o: *Outputs, r: Rect) View {
@@ -216,7 +216,7 @@ pub const Page = struct {
 
     fn arrangement(p: *Page, app: *App, o: *Outputs, r: Rect) void {
         const u = &app.ui;
-        u.fill(r, wings.dark_gray);
+        u.fill(r, u.theme.palette.dark_gray);
         u.relief(r, .sunken);
         const v = p.view(o, r);
         const n = o.heads.items.len;
@@ -228,22 +228,22 @@ pub const Page = struct {
             const s = p.pending.items[i];
             if (!s.enabled or p.countdown > 0) continue;
             const b = screenBox(v, h, s);
-            if (u.pressIn(Ui.id("head", i), b)) |pt| {
+            if (u.pressIn(Id.of("head", i), b)) |pt| {
                 p.selected = i;
                 p.drag = .{
                     .index = i,
-                    .off_x = @as(f64, @floatFromInt(pt[0] - b.x)) / v.factor,
-                    .off_y = @as(f64, @floatFromInt(pt[1] - b.y)) / v.factor,
+                    .off_x = @as(f64, @floatFromInt(pt.x - b.x)) / v.factor,
+                    .off_y = @as(f64, @floatFromInt(pt.y - b.y)) / v.factor,
                     .view = v,
                 };
             }
         }
         if (p.drag) |*d| {
-            const did = Ui.id("head", d.index);
+            const did = Id.of("head", d.index);
             if (u.dragging(did)) {
                 const s = &p.pending.items[d.index];
-                s.x = d.view.ox + @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(u.mx - d.view.x)) / d.view.factor - d.off_x)));
-                s.y = d.view.oy + @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(u.my - d.view.y)) / d.view.factor - d.off_y)));
+                s.x = d.view.ox + @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(u.pointer.x - d.view.x)) / d.view.factor - d.off_x)));
+                s.y = d.view.oy + @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(u.pointer.y - d.view.y)) / d.view.factor - d.off_y)));
                 d.moved = true;
                 p.edited = true;
             }
@@ -252,7 +252,7 @@ pub const Page = struct {
                 p.drag = null;
             }
         }
-        if (!u.painting) return;
+        if (!u.painting()) return;
         for (0..n + 1) |k| {
             // The selected display last, on top.
             const idx = if (k == n) p.selected else k;
@@ -262,14 +262,14 @@ pub const Page = struct {
             if (!s.enabled) continue;
             const b = screenBox(v, h, s);
             const sel = idx == p.selected;
-            u.fill(.{ .x = b.x - 1, .y = b.y - 1, .w = b.w + 2, .h = b.h + 2 }, wings.black);
+            u.fill(.{ .x = b.x - 1, .y = b.y - 1, .w = b.w + 2, .h = b.h + 2 }, u.theme.palette.black);
             u.fill(b, if (sel) .{ .r = 0x48, .g = 0x7a, .b = 0xb8 } else .{ .r = 0x50, .g = 0x50, .b = 0x75 });
             u.relief(b, .raised);
-            if (sel) wings.rectangle(u.cv(), b.x + 2, b.y + 2, b.w - 5, b.h - 5, wings.white);
-            const fh: i32 = @intCast(u.scr.bold_font.height);
-            u.label(.{ .x = b.x + 3, .y = b.y + @divTrunc(b.h - fh, 2), .w = b.w - 6, .h = fh }, h.name, .{ .font = u.scr.bold_font, .alignment = .center, .color = wings.white, .back = if (sel) .{ .r = 0x48, .g = 0x7a, .b = 0xb8 } else .{ .r = 0x50, .g = 0x50, .b = 0x75 } });
+            if (sel) u.canvas().outline(b.inset(2), u.theme.palette.white);
+            const fh: i32 = @intCast(u.theme.fonts.bold.height);
+            u.label(.{ .x = b.x + 3, .y = b.y + @divTrunc(b.h - fh, 2), .w = b.w - 6, .h = fh }, h.name, .{ .font = u.theme.fonts.bold, .alignment = .center, .color = u.theme.palette.white, .back = if (sel) .{ .r = 0x48, .g = 0x7a, .b = 0xb8 } else .{ .r = 0x50, .g = 0x50, .b = 0x75 } });
         }
-        if (n > 1) u.label(.{ .x = r.x + 6, .y = r.y + r.h - u.smallH() - 2, .w = r.w - 12, .h = u.smallH() }, "Drag the displays to arrange them.", .{ .font = u.small_font, .color = wings.white, .back = wings.dark_gray });
+        if (n > 1) u.label(.{ .x = r.x + 6, .y = r.y + r.h - u.theme.metrics.small_height - 2, .w = r.w - 12, .h = u.theme.metrics.small_height }, "Drag the displays to arrange them.", .{ .font = u.theme.small, .color = u.theme.palette.white, .back = u.theme.palette.dark_gray });
     }
 
     /// Moves display `i` next to the nearest other one so they touch
@@ -354,7 +354,7 @@ pub const Page = struct {
         }
     }
 
-    fn settings(p: *Page, app: *App, o: *Outputs, r: Rect) void {
+    fn settings(p: *Page, app: *App, o: *Outputs, r: Rect) !void {
         const u = &app.ui;
         const h = o.heads.items[p.selected];
         const s = &p.pending.items[p.selected];
@@ -366,23 +366,23 @@ pub const Page = struct {
 
         // The labels in a column as wide as the widest; rows as tall as a
         // pop-up, as far apart as before.
-        const field_h = u.fieldH();
+        const field_h = u.theme.metrics.field_height;
         const pitch = field_h + 8;
-        const label_dy = @divTrunc(field_h - u.lineH(), 2);
+        const label_dy = @divTrunc(field_h - u.theme.metrics.line_height, 2);
         const lx = r.x;
-        const fx = r.x + @max(100, u.labelsW(&.{ "Display", "Resolution", "Refresh rate", "Scale" }) + 6);
+        const fx = r.x + @max(100, u.labelsWidth(&.{ "Display", "Resolution", "Refresh rate", "Scale" }) + 6);
 
         // Which display, when there are several.
         var y = r.y;
         if (o.heads.items.len > 1) {
             for (o.heads.items) |hh| names.append(gpa, std.fmt.allocPrint(gpa, "{s}  {s}", .{ hh.name, hh.description }) catch continue) catch {};
             var sel = p.selected;
-            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.lineH() }, "Display", .{});
-            if (u.popUp(Ui.id("disp-head", 0), .{ .x = fx, .y = y, .w = r.x + r.w - fx, .h = field_h }, names.items, &sel, p.countdown == 0)) p.selected = sel;
+            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.theme.metrics.line_height }, "Display", .{});
+            if (try u.popUp(Id.of("disp-head", 0), .{ .x = fx, .y = y, .w = r.x + r.w - fx, .h = field_h }, &sel, .{ .items = names.items, .enabled = p.countdown == 0 })) p.selected = sel;
             y += pitch;
         } else {
-            const bh: i32 = @max(16, @as(i32, @intCast(u.scr.bold_font.height)) + 1);
-            u.label(.{ .x = r.x, .y = y + label_dy, .w = r.w, .h = bh }, h.description, .{ .font = u.scr.bold_font });
+            const bh: i32 = @max(16, @as(i32, @intCast(u.theme.fonts.bold.height)) + 1);
+            u.label(.{ .x = r.x, .y = y + label_dy, .w = r.w, .h = bh }, h.description, .{ .font = u.theme.fonts.bold });
             y += @max(pitch, bh + 8);
         }
         const editable = p.countdown == 0;
@@ -393,7 +393,7 @@ pub const Page = struct {
             if (k != p.selected and o2.enabled) break true;
         } else false;
         if (editable and (others_on or !on)) {
-            if (u.checkBox(Ui.id("disp-on", 0), .{ .x = r.x, .y = y, .w = @max(200, u.checkW("Use this display")), .h = u.rowH() }, "Use this display", &on)) {
+            if (u.checkBox(Id.of("disp-on", 0), .{ .x = r.x, .y = y, .w = @max(200, u.checkWidth("Use this display")), .h = u.theme.metrics.row_height }, "Use this display", &on)) {
                 s.enabled = on;
                 if (on) {
                     if (s.mode == null) s.mode = preferredMode(h);
@@ -408,7 +408,7 @@ pub const Page = struct {
                 p.normalize();
                 p.edited = true;
             }
-            y += u.rowH() + 8;
+            y += u.theme.metrics.row_height + 8;
         }
 
         // Resolution: each size once.
@@ -438,14 +438,14 @@ pub const Page = struct {
             };
         }
         // As wide as the longest size, with room for the arrow.
-        const fw = @min(u.popUpW(names.items, 240), r.x + r.w - fx);
+        const fw = @min(u.popUpWidth(names.items, 240), r.x + r.w - fx);
         if (s.enabled) {
-            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.lineH() }, "Resolution", .{});
+            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.theme.metrics.line_height }, "Resolution", .{});
             if (sizes.items.len == 0) {
                 const lsz = logicalSize(h, s.*);
                 var buf: [48]u8 = undefined;
-                u.label(.{ .x = fx, .y = y + label_dy, .w = fw, .h = u.lineH() }, std.fmt.bufPrint(&buf, "{d} \u{d7} {d}", .{ @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[0])) * s.scale))), @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[1])) * s.scale))) }) catch "", .{});
-            } else if (u.popUp(Ui.id("disp-size", 0), .{ .x = fx, .y = y, .w = fw, .h = field_h }, names.items, &size_index, editable)) {
+                u.label(.{ .x = fx, .y = y + label_dy, .w = fw, .h = u.theme.metrics.line_height }, std.fmt.bufPrint(&buf, "{d} \u{d7} {d}", .{ @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[0])) * s.scale))), @as(i32, @intFromFloat(@round(@as(f64, @floatFromInt(lsz[1])) * s.scale))) }) catch "", .{});
+            } else if (try u.popUp(Id.of("disp-size", 0), .{ .x = fx, .y = y, .w = fw, .h = field_h }, &size_index, .{ .items = names.items, .enabled = editable })) {
                 const sz = sizes.items[size_index];
                 const old = logicalSize(h, s.*);
                 s.mode = bestMode(h, sz[0], sz[1], if (cur) |m| m.refresh else 0);
@@ -472,8 +472,8 @@ pub const Page = struct {
             }
             // Headless and virtual outputs report no rate.
             if (rates.items.len > 0 and rates.items[0].refresh > 0) {
-                u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.lineH() }, "Refresh rate", .{});
-                if (u.popUp(Ui.id("disp-rate", 0), .{ .x = fx, .y = y, .w = fw, .h = field_h }, names.items, &rate_index, editable and rates.items.len > 1)) {
+                u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.theme.metrics.line_height }, "Refresh rate", .{});
+                if (try u.popUp(Id.of("disp-rate", 0), .{ .x = fx, .y = y, .w = fw, .h = field_h }, &rate_index, .{ .items = names.items, .enabled = editable and rates.items.len > 1 })) {
                     s.mode = rates.items[rate_index];
                     p.edited = true;
                 }
@@ -498,9 +498,9 @@ pub const Page = struct {
                 names.append(gpa, std.fmt.allocPrint(gpa, "{d}%", .{@as(i32, @intFromFloat(@round(v * 100)))}) catch continue) catch {};
                 if (@abs(v - s.scale) < 0.001) scale_index = k;
             }
-            const scale_w = u.popUpW(names.items, 100);
-            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.lineH() }, "Scale", .{});
-            if (u.popUp(Ui.id("disp-scale", 0), .{ .x = fx, .y = y, .w = scale_w, .h = field_h }, names.items, &scale_index, editable)) {
+            const scale_w = u.popUpWidth(names.items, 100);
+            u.label(.{ .x = lx, .y = y + label_dy, .w = fx - lx, .h = u.theme.metrics.line_height }, "Scale", .{});
+            if (try u.popUp(Id.of("disp-scale", 0), .{ .x = fx, .y = y, .w = scale_w, .h = field_h }, &scale_index, .{ .items = names.items, .enabled = editable })) {
                 const old = logicalSize(h, s.*);
                 s.scale = values.items[scale_index];
                 p.resized(o, p.selected, old);
@@ -508,37 +508,37 @@ pub const Page = struct {
             const lsz = logicalSize(h, s.*);
             var buf: [64]u8 = undefined;
             const sx = fx + scale_w + 10;
-            u.label(.{ .x = sx, .y = y + @divTrunc(field_h - u.smallH(), 2), .w = r.x + r.w - sx, .h = u.smallH() }, std.fmt.bufPrint(&buf, "Looks like {d} \u{d7} {d}", .{ lsz[0], lsz[1] }) catch "", .{ .font = u.small_font });
+            u.label(.{ .x = sx, .y = y + @divTrunc(field_h - u.theme.metrics.small_height, 2), .w = r.x + r.w - sx, .h = u.theme.metrics.small_height }, std.fmt.bufPrint(&buf, "Looks like {d} \u{d7} {d}", .{ lsz[0], lsz[1] }) catch "", .{ .font = u.theme.small });
             y += pitch;
         }
 
         // The buttons, or the question after Apply.
-        const bh = @max(26, u.buttonH() + 2);
+        const bh = @max(26, u.theme.metrics.button_height + 2);
         const by = r.y + r.h - bh;
         if (p.countdown > 0) {
             var buf: [96]u8 = undefined;
-            const keep_w = u.buttonW("Keep Changes", 110);
-            const revert_w = u.buttonW("Revert", 100);
+            const keep_w = u.buttonWidth("Keep Changes", 110);
+            const revert_w = u.buttonWidth("Revert", 100);
             const revert_x = r.x + r.w - keep_w - 10 - revert_w;
             // The question wraps above the buttons when it does not fit
             // beside them.
             const q = std.fmt.bufPrint(&buf, "Keep these settings? Going back in {d} s.", .{p.countdown}) catch "";
-            const bold_h: i32 = @max(16, @as(i32, @intCast(u.scr.bold_font.height)) + 1);
-            if (u.labelW(u.scr.bold_font, q) <= revert_x - 10 - r.x)
-                u.label(.{ .x = r.x, .y = by + @divTrunc(bh - bold_h, 2), .w = revert_x - 10 - r.x, .h = bold_h }, q, .{ .font = u.scr.bold_font })
+            const bold_h: i32 = @max(16, @as(i32, @intCast(u.theme.fonts.bold.height)) + 1);
+            if (u.labelWidth(u.theme.fonts.bold, q) <= revert_x - 10 - r.x)
+                u.label(.{ .x = r.x, .y = by + @divTrunc(bh - bold_h, 2), .w = revert_x - 10 - r.x, .h = bold_h }, q, .{ .font = u.theme.fonts.bold })
             else
-                u.label(.{ .x = r.x, .y = by - bold_h - 6, .w = r.w, .h = bold_h }, q, .{ .font = u.scr.bold_font });
-            if (u.button(Ui.id("disp-revert", 0), .{ .x = revert_x, .y = by, .w = revert_w, .h = bh }, "Revert", true)) p.revert(app);
-            if (u.button(Ui.id("disp-keep", 0), .{ .x = r.x + r.w - keep_w, .y = by, .w = keep_w, .h = bh }, "Keep Changes", true)) p.keep(app);
+                u.label(.{ .x = r.x, .y = by - bold_h - 6, .w = r.w, .h = bold_h }, q, .{ .font = u.theme.fonts.bold });
+            if (u.button(Id.of("disp-revert", 0), .{ .x = revert_x, .y = by, .w = revert_w, .h = bh }, "Revert", .{})) p.revert(app);
+            if (u.button(Id.of("disp-keep", 0), .{ .x = r.x + r.w - keep_w, .y = by, .w = keep_w, .h = bh }, "Keep Changes", .{})) p.keep(app);
         } else {
-            if (p.status.len > 0) u.label(.{ .x = r.x, .y = by - u.smallH() - 6, .w = r.w, .h = u.smallH() }, p.status, .{ .font = u.small_font });
-            const apply_w = u.buttonW("Apply", 100);
-            const reset_w = u.buttonW("Reset", 90);
-            if (u.button(Ui.id("disp-reset", 0), .{ .x = r.x + r.w - apply_w - 10 - reset_w, .y = by, .w = reset_w, .h = bh }, "Reset", p.edited)) {
+            if (p.status.len > 0) u.label(.{ .x = r.x, .y = by - u.theme.metrics.small_height - 6, .w = r.w, .h = u.theme.metrics.small_height }, p.status, .{ .font = u.theme.small });
+            const apply_w = u.buttonWidth("Apply", 100);
+            const reset_w = u.buttonWidth("Reset", 90);
+            if (u.button(Id.of("disp-reset", 0), .{ .x = r.x + r.w - apply_w - 10 - reset_w, .y = by, .w = reset_w, .h = bh }, "Reset", .{ .enabled = p.edited })) {
                 readCurrent(o, &p.pending);
                 p.edited = false;
             }
-            if (u.button(Ui.id("disp-apply", 0), .{ .x = r.x + r.w - apply_w, .y = by, .w = apply_w, .h = bh }, "Apply", p.edited)) p.apply(app);
+            if (u.button(Id.of("disp-apply", 0), .{ .x = r.x + r.w - apply_w, .y = by, .w = apply_w, .h = bh }, "Apply", .{ .enabled = p.edited })) p.apply(app);
         }
     }
 };

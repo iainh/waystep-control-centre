@@ -10,10 +10,10 @@ const std = @import("std");
 const toolkit = @import("toolkit");
 const xdgmenu = toolkit.xdgmenu;
 const default = toolkit.tools.default;
-const wings = toolkit.wings;
-const ui_mod = @import("../ui.zig");
-const Ui = ui_mod.Ui;
-const Rect = ui_mod.Rect;
+const ui = toolkit.ui;
+const Id = ui.Id;
+const Ui = ui.Context;
+const Rect = ui.Rect;
 const App = @import("../main.zig").App;
 const Io = std.Io;
 
@@ -303,36 +303,36 @@ pub const Page = struct {
             p.status = "Another list on this system takes precedence over this choice.";
     }
 
-    pub fn pass(p: *Page, app: *App, area: Rect) void {
+    pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
         const intro = "The applications WayStep's menus and Dock open, and that other programs use to open links and files.";
-        const intro_h = @max(30, u.wrapH(u.small_font, area.w, intro));
-        u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = intro_h }, intro, .{ .font = u.small_font, .wrap = true });
+        const intro_h = @max(30, u.wrapHeight(u.theme.small, area.w, intro));
+        u.label(.{ .x = area.x, .y = area.y, .w = area.w, .h = intro_h }, intro, .{ .font = u.theme.small, .wrap = true });
         const y0 = area.y + intro_h + 8;
         // The labels in a column as wide as the widest; the note after the
         // pop-up as wide as its text, the pop-up narrower if need be.
         var labels: [roles.len][]const u8 = undefined;
         for (roles, 0..) |role, i| labels[i] = role.label;
-        const fx = area.x + @max(136, u.labelsW(&labels) + 6);
-        const note_w = u.labelW(u.small_font, "No installed application");
+        const fx = area.x + @max(136, u.labelsWidth(&labels) + 6);
+        const note_w = u.labelWidth(u.theme.small, "No installed application");
         const pw = @max(160, @min(260, area.x + area.w - 12 - note_w - fx));
         const nx = fx + pw + 12;
-        const field_h = u.fieldH();
-        const label_dy = @divTrunc(field_h - u.lineH(), 2);
-        const note_dy = @divTrunc(field_h - u.smallH(), 2);
+        const field_h = u.theme.metrics.field_height;
+        const label_dy = @divTrunc(field_h - u.theme.metrics.line_height, 2);
+        const note_dy = @divTrunc(field_h - u.theme.metrics.small_height, 2);
         for (roles, 0..) |role, i| {
             const y = y0 + @as(i32, @intCast(i)) * (field_h + 10);
             const st = &p.states[i];
-            u.label(.{ .x = area.x, .y = y + label_dy, .w = fx - 6 - area.x, .h = u.lineH() }, role.label, .{});
-            if (u.popUp(Ui.id("app-role", i), .{ .x = fx, .y = y, .w = pw, .h = field_h }, st.names.items, &st.sel, st.names.items.len > 1)) p.choose(app, i);
+            u.label(.{ .x = area.x, .y = y + label_dy, .w = fx - 6 - area.x, .h = u.theme.metrics.line_height }, role.label, .{});
+            if (try u.popUp(Id.of("app-role", i), .{ .x = fx, .y = y, .w = pw, .h = field_h }, &st.sel, .{ .items = st.names.items, .enabled = st.names.items.len > 1 })) p.choose(app, i);
             if (st.names.items.len <= 1)
-                u.label(.{ .x = nx, .y = y + note_dy, .w = area.x + area.w - nx, .h = u.smallH() }, "No installed application", .{ .font = u.small_font, .color = wings.dark_gray })
+                u.label(.{ .x = nx, .y = y + note_dy, .w = area.x + area.w - nx, .h = u.theme.metrics.small_height }, "No installed application", .{ .font = u.theme.small, .color = u.theme.palette.dark_gray })
             else if (st.source) |s|
-                u.label(.{ .x = nx, .y = y + note_dy, .w = area.x + area.w - nx, .h = u.smallH() }, std.fs.path.basename(s), .{ .font = u.small_font, .color = wings.dark_gray });
+                u.label(.{ .x = nx, .y = y + note_dy, .w = area.x + area.w - nx, .h = u.theme.metrics.small_height }, std.fs.path.basename(s), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
         }
         if (p.status.len > 0) {
-            const status_h = u.wrapH(u.small_font, area.w, p.status);
-            u.label(.{ .x = area.x, .y = area.y + area.h - status_h, .w = area.w, .h = status_h }, p.status, .{ .font = u.small_font, .wrap = true, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
+            const status_h = u.wrapHeight(u.theme.small, area.w, p.status);
+            u.label(.{ .x = area.x, .y = area.y + area.h - status_h, .w = area.w, .h = status_h }, p.status, .{ .font = u.theme.small, .wrap = true, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
         }
     }
 };
