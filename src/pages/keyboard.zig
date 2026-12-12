@@ -250,146 +250,152 @@ pub const Page = struct {
 
     pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
-        const row = u.theme.metrics.row_height;
-        const field_h = u.theme.metrics.field_height;
-        const button_h = u.theme.metrics.button_height;
-        const line_h = u.theme.metrics.line_height;
-        const small_h = u.theme.metrics.small_height;
-        const frame_top = u.theme.metrics.frame_top;
+        const small = u.theme.small;
+        var l = try u.layout(area, .{ .spacing = .wide });
 
-        // The layouts in use, and the ones to add: lists of five rows.
-        const col_w = @divTrunc(area.w - 36, 2);
-        const ux = area.x + 12;
-        const ax = ux + col_w + 12;
-        const list_y = area.y + frame_top;
-        const used: Rect = .{ .x = ux, .y = list_y, .w = col_w, .h = field_h + 6 + 5 * row + 4 };
-        const by = used.y + used.h + 8;
-        const bw = @divTrunc(col_w - 8, 3);
-        const add_w = @max(bw + 20, u.buttonWidth("Add", 0));
-        // Beside Add when the layouts are full, with room below it to wrap.
-        const full_note = "XKB keeps four layouts at most.";
-        const full_x = ax + add_w + 8;
-        const full_w = ax + col_w - full_x;
-        const full_dy = @divTrunc(button_h - small_h, 2) + 1;
-        const full_h = u.wrapHeight(u.theme.small, full_w, full_note);
-        // The key that switches layouts, its pop-up as wide as its choices.
-        const sy = by + @max(button_h + 12, full_dy + full_h + 4);
-        const switch_lw = @max(100, u.labelWidth(null, option_groups[0].label));
-        const switch_w = @max(col_w - switch_lw - 2, u.popUpWidth(option_groups[0].names, 0));
-
-        const lr: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = sy + field_h + 28 - area.y };
-        u.frameBox(lr, "Layouts");
-
-        _ = u.list(Id.of("kb-used", 0), used, p.layouts.items.len, &p.used_list, Ui.delegate(p, drawUsed), .{ .row_height = row });
+        // The layouts in use beside the ones to add, each with its buttons
+        // below it.
+        const layouts = try l.group(l.root, .{});
+        const halves = try l.grid(layouts, 2, .{ .homogeneous = true, .spacing = .wide });
+        const used_stack = try l.stack(halves, .{});
+        const used = try l.list(used_stack, 5, .{});
         const none_note = "None chosen: the system's layout is used.";
-        if (p.layouts.items.len == 0) u.label(.{ .x = used.x + 8, .y = used.y + 8, .w = used.w - 16, .h = @max(32, u.wrapHeight(u.theme.small, used.w - 16, none_note)) }, none_note, .{ .font = u.theme.small, .wrap = true });
+        const none_box = try l.column(used_stack, .{ .inset = .{ .px = 8 } });
+        const none = try l.wrapLabel(none_box, none_note, .small, .{});
+        const avail_col = try l.column(halves, .{ .spacing = .half });
+        const search = try l.field(avail_col, .{});
+        const avail_stack = try l.stack(avail_col, .{ .expand = true });
+        const avail = try l.list(avail_stack, 5, .{});
+        const missing_note = "XKB's list of layouts was not found.";
+        const missing_box = try l.column(avail_stack, .{ .inset = .{ .px = 8 } });
+        const missing = try l.wrapLabel(missing_box, missing_note, .small, .{});
+
+        const used_buttons = try l.row(halves, .{ .spacing = .half });
+        const remove = try l.button(used_buttons, "Remove", .{});
+        const up = try l.button(used_buttons, "Up", .{ .stretch = 1 });
+        const down = try l.button(used_buttons, "Down", .{ .stretch = 1 });
+        const add_row = try l.row(halves, .{});
+        const add = try l.button(add_row, "Add", .{ .min_width = 6 * u.theme.metrics.line_height });
+        const full_note = "XKB keeps four layouts at most.";
+        const full = p.layouts.items.len >= max_layouts;
+        const full_label = if (full) try l.wrapLabel(add_row, full_note, .small, .{ .expand = true }) else null;
+
+        const switch_form = try l.form(halves, .{});
+        const switch_row = try l.formRow(switch_form, option_groups[0].label);
+        const switch_pop = try l.popUp(switch_row.row, p.optionItems(0).slice(), .{ .expand = true });
+
+        // Special keys and key repeat, side by side.
+        const lower = try l.grid(l.root, 2, .{ .homogeneous = true, .spacing = .wide, .expand = true });
+        const keys = try l.group(lower, .{ .expand = true });
+        const keys_form = try l.form(keys, .{});
+        var key_rows: [option_groups.len]ui.Layout.FormRow = undefined;
+        var key_pops: [option_groups.len]ui.Layout.Handle = undefined;
+        for (1..option_groups.len) |i| {
+            key_rows[i] = try l.formRow(keys_form, option_groups[i].label);
+            key_pops[i] = try l.popUp(key_rows[i].row, p.optionItems(i).slice(), .{ .expand = true });
+        }
+        key_rows[0] = try l.formRow(keys_form, "Num Lock");
+        key_pops[0] = try l.popUp(key_rows[0].row, &num_lock_names, .{ .expand = true });
+
+        const repeat = try l.group(lower, .{ .expand = true });
+        const repeat_check = try l.checkBox(repeat, "Repeat held keys", .{});
+        const repeat_form = try l.form(repeat, .{});
+        const sliders = [_]struct { label: []const u8, key: []const u8, value: *f32, min: f32, max: f32, unit: []const u8 }{
+            .{ .label = "Delay", .key = "KeyRepeatDelay", .value = &p.delay, .min = 100, .max = 2000, .unit = "ms" },
+            .{ .label = "Rate", .key = "KeyRepeatRate", .value = &p.rate, .min = 1, .max = 100, .unit = "a second" },
+        };
+        const value_w = @max(u.labelWidth(small, "100 a second"), u.labelWidth(small, "2000 ms"));
+        var slider_rows: [sliders.len]ui.Layout.FormRow = undefined;
+        var slider_bars: [sliders.len]ui.Layout.Handle = undefined;
+        var slider_values: [sliders.len]ui.Layout.Handle = undefined;
+        for (sliders, 0..) |s, i| {
+            slider_rows[i] = try l.formRow(repeat_form, s.label);
+            slider_bars[i] = try l.slider(slider_rows[i].row, .{ .min_width = 4 * u.theme.metrics.line_height });
+            slider_values[i] = try l.leaf(slider_rows[i].row, .fixed(value_w), .fixed(u.theme.metrics.small_height), .{ .@"align" = .center });
+        }
+
+        const status = try l.label(l.root, "", .small, .{});
+        l.solve();
+
+        // Painted and handled.
+        u.frameBox(l.rect(layouts), "Layouts");
+        _ = u.list(Id.of("kb-used", 0), l.rect(used), p.layouts.items.len, &p.used_list, Ui.delegate(p, drawUsed), .{});
+        if (p.layouts.items.len == 0) u.label(l.rect(none), none_note, .{ .font = small, .wrap = true });
         const sel = p.used_list.selected;
         const n = p.layouts.items.len;
-        // Remove as wide as its label; Up and Down share the rest.
-        const remove_w = u.buttonWidth("Remove", bw);
-        const move_w = @divTrunc(col_w - 8 - remove_w, 2);
-        if (u.button(Id.of("kb-remove", 0), .{ .x = ux, .y = by, .w = remove_w, .h = button_h }, "Remove", .{ .enabled = sel != null and sel.? < n })) {
+        if (u.button(Id.of("kb-remove", 0), l.rect(remove), "Remove", .{ .enabled = sel != null and sel.? < n })) {
             gpa.free(p.layouts.orderedRemove(sel.?));
             p.used_list.selected = if (p.layouts.items.len == 0) null else @min(sel.?, p.layouts.items.len - 1);
             p.saveLayouts(app);
         }
-        if (u.button(Id.of("kb-up", 0), .{ .x = ux + remove_w + 4, .y = by, .w = move_w, .h = button_h }, "Up", .{ .enabled = sel != null and sel.? > 0 and sel.? < n })) {
+        if (u.button(Id.of("kb-up", 0), l.rect(up), "Up", .{ .enabled = sel != null and sel.? > 0 and sel.? < n })) {
             std.mem.swap([]u8, &p.layouts.items[sel.?], &p.layouts.items[sel.? - 1]);
             p.used_list.selected = sel.? - 1;
             p.saveLayouts(app);
         }
-        if (u.button(Id.of("kb-down", 0), .{ .x = ux + remove_w + move_w + 8, .y = by, .w = move_w, .h = button_h }, "Down", .{ .enabled = sel != null and sel.? + 1 < n })) {
+        if (u.button(Id.of("kb-down", 0), l.rect(down), "Down", .{ .enabled = sel != null and sel.? + 1 < n })) {
             std.mem.swap([]u8, &p.layouts.items[sel.?], &p.layouts.items[sel.? + 1]);
             p.used_list.selected = sel.? + 1;
             p.saveLayouts(app);
         }
-
-        if (try u.textField(Id.of("kb-search", 0), &p.search, .{ .x = ax, .y = list_y, .w = col_w, .h = field_h }, .{ .placeholder = "Search layouts" }) == .edited) p.filter();
-        const avail: Rect = .{ .x = ax, .y = list_y + field_h + 6, .w = col_w, .h = used.h - field_h - 6 };
-        const res = u.list(Id.of("kb-avail", 0), avail, p.shown.items.len, &p.avail_list, Ui.delegate(p, drawAvail), .{ .row_height = row });
+        if (try u.textField(Id.of("kb-search", 0), &p.search, l.rect(search), .{ .placeholder = "Search layouts" }) == .edited) p.filter();
+        const res = u.list(Id.of("kb-avail", 0), l.rect(avail), p.shown.items.len, &p.avail_list, Ui.delegate(p, drawAvail), .{});
         if (res.double_clicked) p.addSelected(app);
-        const missing_note = "XKB's list of layouts was not found.";
-        if (p.all.items.len == 0) u.label(.{ .x = avail.x + 8, .y = avail.y + 8, .w = avail.w - 16, .h = @max(32, u.wrapHeight(u.theme.small, avail.w - 16, missing_note)) }, missing_note, .{ .font = u.theme.small, .wrap = true });
-        const full = n >= max_layouts;
-        if (u.button(Id.of("kb-add", 0), .{ .x = ax, .y = by, .w = add_w, .h = button_h }, "Add", .{ .enabled = p.avail_list.selected != null and !full })) p.addSelected(app);
-        if (full) u.label(.{ .x = full_x, .y = by + full_dy, .w = full_w, .h = full_h }, full_note, .{ .font = u.theme.small, .wrap = true });
+        if (p.all.items.len == 0) u.label(l.rect(missing), missing_note, .{ .font = small, .wrap = true });
+        if (u.button(Id.of("kb-add", 0), l.rect(add), "Add", .{ .enabled = p.avail_list.selected != null and !full })) p.addSelected(app);
+        if (full_label) |h| u.label(l.rect(h), full_note, .{ .font = small, .wrap = true });
+        try p.optionPopUp(app, 0, l.rect(switch_row.label), l.rect(switch_pop));
 
-        try p.optionPopUp(app, 0, ux, sy, switch_lw, switch_w);
-
-        // Special keys and repeat, side by side: the keys' frame as wide as
-        // its labels and pop-ups need, the repeat's the rest.
-        const top = lr.y + lr.h + 12;
-        const h = area.y + area.h - top - small_h - 4;
-        var key_labels: [option_groups.len][]const u8 = undefined;
-        key_labels[0] = "Num Lock";
-        var key_pop_w = u.popUpWidth(&num_lock_names, 0);
-        for (1..option_groups.len) |i| {
-            key_labels[i] = option_groups[i].label;
-            key_pop_w = @max(key_pop_w, u.popUpWidth(option_groups[i].names, 0));
-        }
-        const key_lw = @max(100, u.labelsWidth(&key_labels));
-        const kr: Rect = .{ .x = area.x, .y = top, .w = @max(@divTrunc(area.w - 12, 2), key_lw + 2 + key_pop_w + 24), .h = h };
-        u.frameBox(kr, "Special keys");
-        const key_w = kr.w - 24 - key_lw - 2;
-        const key_y = kr.y + frame_top - 2;
-        for (1..option_groups.len) |i| try p.optionPopUp(app, i, kr.x + 12, key_y + @as(i32, @intCast(i - 1)) * (field_h + 6), key_lw, key_w);
-        const ny = key_y + @as(i32, option_groups.len - 1) * (field_h + 6);
-        u.label(.{ .x = kr.x + 12, .y = ny + @divTrunc(field_h - line_h, 2), .w = key_lw, .h = line_h }, "Num Lock", .{});
-        if (try u.popUp(Id.of("kb-numlock", 0), .{ .x = kr.x + 12 + key_lw + 2, .y = ny, .w = key_w, .h = field_h }, &p.num_lock, .{ .items = &num_lock_names }))
+        u.frameBox(l.rect(keys), "Special keys");
+        for (1..option_groups.len) |i| try p.optionPopUp(app, i, l.rect(key_rows[i].label), l.rect(key_pops[i]));
+        u.label(l.rect(key_rows[0].label), "Num Lock", .{});
+        if (try u.popUp(Id.of("kb-numlock", 0), l.rect(key_pops[0]), &p.num_lock, .{ .items = &num_lock_names }))
             p.saved(app.store.write("NumLock", num_lock_values[p.num_lock]));
 
-        const rr: Rect = .{ .x = kr.x + kr.w + 12, .y = top, .w = area.x + area.w - kr.x - kr.w - 12, .h = h };
-        u.frameBox(rr, "Key repeat");
-        const rx = rr.x + 12;
-        const rw = rr.w - 24;
-        if (u.checkBox(Id.of("kb-repeat", 0), .{ .x = rx, .y = rr.y + frame_top - 2, .w = rw, .h = row }, "Repeat held keys", &p.repeat)) p.saved(app.store.writeBool("KeyRepeat", p.repeat));
+        u.frameBox(l.rect(repeat), "Key repeat");
+        if (u.checkBox(Id.of("kb-repeat", 0), l.rect(repeat_check), "Repeat held keys", &p.repeat)) p.saved(app.store.writeBool("KeyRepeat", p.repeat));
         var buf: [32]u8 = undefined;
-        const rows = [_]struct { label: []const u8, key: []const u8, value: *f32, min: f32, max: f32, unit: []const u8 }{
-            .{ .label = "Delay", .key = "KeyRepeatDelay", .value = &p.delay, .min = 100, .max = 2000, .unit = "ms" },
-            .{ .label = "Rate", .key = "KeyRepeatRate", .value = &p.rate, .min = 1, .max = 100, .unit = "a second" },
-        };
-        const lw = @max(44, u.labelsWidth(&.{ rows[0].label, rows[1].label }));
-        const value_w = @max(66, u.labelWidth(u.theme.small, "100 a second"), u.labelWidth(u.theme.small, "2000 ms"));
-        // A slider beside its label and value, else below them when they
-        // leave it too little room.
-        const beside = rw - lw - 2 - value_w - 6 >= 100;
-        const slider_h = 20;
-        const pitch = if (beside) @max(30, line_h + 14) else line_h + 2 + slider_h + 10;
-        for (rows, 0..) |r, i| {
-            const y = rr.y + frame_top - 2 + row + 6 + @as(i32, @intCast(i)) * pitch;
+        for (sliders, 0..) |s, i| {
             const color = if (p.repeat) u.theme.palette.black else u.theme.palette.dark_gray;
-            const txt = std.fmt.bufPrint(&buf, "{d} {s}", .{ @as(i32, @intFromFloat(@round(r.value.*))), r.unit }) catch "";
-            const sr: Rect = if (beside) .{ .x = rx + lw + 2, .y = y, .w = rw - lw - 2 - value_w - 6, .h = slider_h } else .{ .x = rx, .y = y + line_h + 2, .w = rw, .h = slider_h };
-            if (beside) {
-                u.label(.{ .x = rx, .y = y + 3, .w = lw, .h = line_h }, r.label, .{ .color = color });
-                u.label(.{ .x = sr.x + sr.w + 6, .y = y + 4, .w = value_w, .h = small_h }, txt, .{ .font = u.theme.small });
-            } else {
-                u.label(.{ .x = rx, .y = y, .w = lw, .h = line_h }, r.label, .{ .color = color });
-                u.label(.{ .x = rx + rw - value_w, .y = y + line_h - small_h, .w = value_w, .h = small_h }, txt, .{ .font = u.theme.small, .alignment = .right });
-            }
-            if (u.settingSlider(Id.of(r.key, 0), sr, r.value, .{ .min = r.min, .max = r.max })) p.saved(app.store.writeInt(r.key, @intFromFloat(@round(r.value.*))));
+            u.label(l.rect(slider_rows[i].label), s.label, .{ .color = color });
+            const txt = std.fmt.bufPrint(&buf, "{d} {s}", .{ @as(i32, @intFromFloat(@round(s.value.*))), s.unit }) catch "";
+            u.label(l.rect(slider_values[i]), txt, .{ .font = small });
+            if (u.settingSlider(Id.of(s.key, 0), l.rect(slider_bars[i]), s.value, .{ .min = s.min, .max = s.max })) p.saved(app.store.writeInt(s.key, @intFromFloat(@round(s.value.*))));
         }
 
         const note = if (p.status.len > 0) p.status else "Changes apply at once to every keyboard.";
-        u.label(.{ .x = area.x, .y = area.y + area.h - small_h, .w = area.w, .h = small_h }, note, .{ .font = u.theme.small, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else u.theme.palette.black });
+        u.label(l.rect(status), note, .{ .font = small, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else null });
     }
 
-    /// A pop-up `w` wide for one of `option_groups`, after its label in a
-    /// column `label_w` wide, with "Other" when the option set is one the
-    /// page does not offer.
-    fn optionPopUp(p: *Page, app: *App, i: usize, x: i32, y: i32, label_w: i32, w: i32) !void {
+    const Items = struct {
+        buf: [8][]const u8 = undefined,
+        len: usize = 0,
+        fn slice(it: *const Items) []const []const u8 {
+            return it.buf[0..it.len];
+        }
+    };
+
+    /// One of `option_groups`' choices, with "Other" when the option set
+    /// is one the page does not offer.
+    fn optionItems(p: *const Page, i: usize) Items {
+        const g = option_groups[i];
+        var it: Items = .{};
+        @memcpy(it.buf[0..g.names.len], g.names);
+        it.len = g.names.len;
+        if (p.option_choice[i] == g.values.len) {
+            it.buf[it.len] = "Other";
+            it.len += 1;
+        }
+        return it;
+    }
+
+    /// The pop-up for one of `option_groups` and its label.
+    fn optionPopUp(p: *Page, app: *App, i: usize, label_r: Rect, r: Rect) !void {
         const u = &app.ui;
         const g = option_groups[i];
-        var items: [8][]const u8 = undefined;
-        @memcpy(items[0..g.names.len], g.names);
-        var count = g.names.len;
-        if (p.option_choice[i] == g.values.len) {
-            items[count] = "Other";
-            count += 1;
-        }
-        const field_h = u.theme.metrics.field_height;
-        u.label(.{ .x = x, .y = y + @divTrunc(field_h - u.theme.metrics.line_height, 2), .w = label_w, .h = u.theme.metrics.line_height }, g.label, .{});
-        if (try u.popUp(Id.of("kb-option", i), .{ .x = x + label_w + 2, .y = y, .w = w, .h = field_h }, &p.option_choice[i], .{ .items = items[0..count] })) {
+        const items = p.optionItems(i);
+        u.label(label_r, g.label, .{});
+        if (try u.popUp(Id.of("kb-option", i), r, &p.option_choice[i], .{ .items = items.slice() })) {
             if (p.option_choice[i] < g.values.len) {
                 setOption(gpa, &p.options, g, g.values[p.option_choice[i]]) catch return;
                 p.saved(writeList(app, "KeyboardOptions", p.options.items));
