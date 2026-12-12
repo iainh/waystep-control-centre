@@ -132,12 +132,14 @@ pub const Page = struct {
         std.sort.insertion([:0]u8, p.nearby.items, b, strongerFirst);
     }
 
-    fn message(app: *App, area: Rect, text: []const u8) void {
+    fn message(app: *App, area: Rect, text: []const u8) !void {
         const u = &app.ui;
-        const text_h = @max(34, u.wrapHeight(null, area.w - 24, text));
-        const r: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = u.theme.metrics.frame_top + text_h + 14 };
-        u.frameBox(r, "Bluetooth");
-        u.label(.{ .x = r.x + 12, .y = r.y + u.theme.metrics.frame_top, .w = r.w - 24, .h = text_h }, text, .{ .wrap = true });
+        var l = try u.layout(area, .{});
+        const g = try l.group(l.root, .{});
+        const t = try l.wrapLabel(g, text, .normal, .{});
+        l.solve();
+        u.frameBox(l.rect(g), "Bluetooth");
+        u.label(l.rect(t), text, .{ .wrap = true });
     }
 
     /// What the panel asks while setting a device up.
@@ -153,10 +155,32 @@ pub const Page = struct {
         } catch "";
     }
 
-    /// The height of the question's text.
-    fn questionH(u: *const Ui, b: *bluez.Bluez, w: i32) i32 {
-        var buf: [256]u8 = undefined;
-        return @max(32, u.wrapHeight(null, w - 24, questionText(b, &buf)));
+    const Handle = ui.Layout.Handle;
+
+    /// The panel asking a question while setting a device up: the
+    /// question, a field when the answer is typed, and its buttons.
+    const Ask = struct { group: Handle, text: Handle, field: ?Handle, yes: ?Handle, no: Handle };
+
+    fn yesLabel(kind: anytype) []const u8 {
+        return switch (kind) {
+            .confirm => "It Matches",
+            .authorize => "Allow",
+            else => "Set Up",
+        };
+    }
+
+    fn addAsk(l: *ui.Layout, b: *bluez.Bluez, text: []const u8) !Ask {
+        const q = b.prompt.?;
+        const g = try l.group(l.root, .{});
+        const t = try l.wrapLabel(g, text, .normal, .{});
+        const line = try l.row(g, .{});
+        const typing = q.kind == .pin_code or q.kind == .passkey;
+        const field = if (typing) try l.field(line, .{ .@"align" = .center }) else null;
+        _ = try l.glue(line);
+        const buttons = try l.row(line, .{ .spacing = .half, .@"align" = .center });
+        const yes = if (q.kind != .display_pin and q.kind != .display_passkey) try l.button(buttons, yesLabel(q.kind), .{ .min_width = 110 }) else null;
+        const no = try l.button(buttons, "Cancel", .{ .min_width = 90 });
+        return .{ .group = g, .text = t, .field = field, .yes = yes, .no = no };
     }
 
     pub fn pass(p: *Page, app: *App, area: Rect) !void {
@@ -170,55 +194,79 @@ pub const Page = struct {
         }
         if (b.adapters.items.len == 0) return message(app, area, "This computer has no Bluetooth adapter.");
         const a = &b.adapters.items[0];
+        var l = try u.layout(area, .{ .spacing = .wide });
 
-        // The adapter: a switch, and below it another or a note.
-        const row = u.theme.metrics.row_height;
-        const off_h = @max(14, u.wrapHeight(u.theme.small, area.w - 48, off_note));
-        const ar: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = u.theme.metrics.frame_top - 2 + row + 6 + (if (a.powered) row else @max(row, off_h + 2)) + 10 };
-        u.frameBox(ar, "Bluetooth");
-        const cy = ar.y + u.theme.metrics.frame_top - 2;
-        var on = a.powered;
-        const check_w = @max(200, u.checkWidth("Bluetooth") + 8);
-        if (u.checkBox(Id.of("bt-power", 0), .{ .x = ar.x + 12, .y = cy, .w = check_w, .h = row }, "Bluetooth", &on))
-            b.setPowered(a.path, on);
-        if (std.mem.startsWith(u8, a.power_state, "off-blocked")) {
-            // Beside the switch, further left when the font is large.
-            const blocked = "Blocked by airplane mode or a wireless switch.";
-            const bx = @max(ar.x + 12 + u.checkWidth("Bluetooth") + 12, @min(ar.x + 14 + check_w, ar.x + ar.w - 12 - u.labelWidth(null, blocked)));
-            var bb: [256]u8 = undefined;
-            u.label(.{ .x = bx, .y = cy + @divTrunc(row - u.theme.metrics.line_height, 2) + 1, .w = ar.x + ar.w - 12 - bx, .h = u.theme.metrics.line_height }, ui.fit(u.theme.fonts.normal, blocked, ar.x + ar.w - 12 - bx, &bb), .{ .color = red });
-        }
-        const y2 = cy + row + 6;
+        // The adapter: a switch, and below it another or a note in from
+        // the switch.
+        const adapter = try l.group(l.root, .{});
+        const top = try l.row(adapter, .{});
+        const power = try l.checkBox(top, "Bluetooth", .{ .min_width = 200 });
+        const blocked_text = "Blocked by airplane mode or a wireless switch.";
+        const blocked = if (std.mem.startsWith(u8, a.power_state, "off-blocked")) try l.label(top, blocked_text, .normal, .{ .expand = true, .min_width = 0 }) else null;
+        var vis_buf: [160]u8 = undefined;
+        const vis_text = std.fmt.bufPrint(&vis_buf, "Visible to other devices as \u{201c}{s}\u{201d}", .{a.alias}) catch "Visible to other devices";
+        var visible: ?Handle = null;
+        var off: ?Handle = null;
         if (a.powered) {
+            visible = try l.checkBox(adapter, vis_text, .{});
+        } else {
+            const indented = try l.row(adapter, .{ .spacing = .none });
+            _ = try l.leaf(indented, .fixed(24), .{}, .{});
+            off = try l.wrapLabel(indented, off_note, .small, .{ .expand = true });
+        }
+
+        // The devices, and room for the searching note below them whether
+        // or not it shows, so the list stays put.
+        const devices_group = try l.group(l.root, .{ .expand = true });
+        const rows = try l.leaf(devices_group, .{}, .{ .min = rowH(u) }, .{ .expand = true });
+        const searching = try l.wrapLabel(devices_group, searching_note, .small, .{});
+
+        // A question while setting a device up, below them.
+        var ask_buf: [256]u8 = undefined;
+        const ask_text = if (b.prompt != null) questionText(b, &ask_buf) else "";
+        const ask = if (b.prompt != null) try addAsk(&l, b, ask_text) else null;
+        const note = b.err orelse "Devices set up here connect again by themselves when they are on and nearby.";
+        const note_label = try l.wrapLabel(l.root, note, .small, .{});
+        l.solve();
+
+        // Painted and handled.
+        u.frameBox(l.rect(adapter), "Bluetooth");
+        var on = a.powered;
+        if (u.checkBox(Id.of("bt-power", 0), l.rect(power), "Bluetooth", &on))
+            b.setPowered(a.path, on);
+        if (blocked) |h| {
+            var bb: [256]u8 = undefined;
+            const r = l.rect(h);
+            u.label(r, ui.fit(u.theme.fonts.normal, blocked_text, r.w, &bb), .{ .color = red });
+        }
+        if (visible) |h| {
             var vis = a.discoverable;
-            var buf: [160]u8 = undefined;
-            const label = std.fmt.bufPrint(&buf, "Visible to other devices as \u{201c}{s}\u{201d}", .{a.alias}) catch "Visible to other devices";
-            if (u.checkBox(Id.of("bt-visible", 0), .{ .x = ar.x + 12, .y = y2, .w = ar.w - 24, .h = row }, label, &vis))
+            if (u.checkBox(Id.of("bt-visible", 0), l.rect(h), vis_text, &vis))
                 b.setDiscoverable(a.path, vis);
             if (!p.searching) {
                 b.discover(a.path, true);
                 p.searching = true;
             }
-        } else {
+        }
+        if (off) |h| {
             p.searching = false;
-            u.label(.{ .x = ar.x + 36, .y = y2 + 2, .w = ar.w - 48, .h = off_h }, off_note, .{ .font = u.theme.small, .wrap = true });
+            u.label(l.rect(h), off_note, .{ .font = u.theme.small, .wrap = true });
         }
 
-        // A question while setting a device up takes the bottom.
-        const note = b.err orelse "Devices set up here connect again by themselves when they are on and nearby.";
-        const note_h = @max(14, u.wrapHeight(u.theme.small, area.w, note));
-        const prompt_h: i32 = if (b.prompt != null) u.theme.metrics.frame_top + questionH(u, b, area.w) + 16 + u.theme.metrics.button_height + 10 else 0;
-        const dr: Rect = .{ .x = area.x, .y = ar.y + ar.h + 10, .w = area.w, .h = area.y + area.h - ar.y - ar.h - 10 - note_h - 4 - (if (prompt_h > 0) prompt_h + 10 else 0) };
-        u.frameBox(dr, "Devices");
-        if (a.powered) p.devices(app, a, dr);
-        if (b.prompt != null) try p.question(app, .{ .x = area.x, .y = dr.y + dr.h + 10, .w = area.w, .h = prompt_h });
+        u.frameBox(l.rect(devices_group), "Devices");
+        if (a.powered) {
+            if (a.discovering) u.label(l.rect(searching), searching_note, .{ .font = u.theme.small, .wrap = true, .color = u.theme.palette.dark_gray });
+            try p.devices(app, a, l.rect(rows));
+        }
+        if (ask) |h| try p.question(app, &l, h, ask_text);
 
-        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.theme.small, .wrap = true, .color = if (b.err != null) red else u.theme.palette.black });
+        u.label(l.rect(note_label), note, .{ .font = u.theme.small, .wrap = true, .color = if (b.err != null) red else null });
     }
 
-    /// The adapter's devices: those set up first, then those nearby that
-    /// have told their name.
-    fn devices(p: *Page, app: *App, a: *const bluez.Adapter, fr: Rect) void {
+    /// The adapter's devices in `inner`: those set up first, then those
+    /// nearby that have told their name, a row each, scrolling when they
+    /// do not fit.
+    fn devices(p: *Page, app: *App, a: *const bluez.Adapter, inner: Rect) !void {
         const u = &app.ui;
         const b = p.bus;
         var rows: [max_rows]usize = undefined;
@@ -234,12 +282,6 @@ pub const Page = struct {
             rows[n] = b.deviceIndex(path) orelse continue;
             n += 1;
         }
-        // Room for the note whether or not it shows, so the list stays put.
-        const search_h = @max(14, u.wrapHeight(u.theme.small, fr.w - 24, searching_note));
-        const top = u.theme.metrics.frame_top - 2;
-        const inner: Rect = .{ .x = fr.x + 12, .y = fr.y + top, .w = fr.w - 24, .h = fr.h - top - search_h - 10 };
-        const searching = if (a.discovering) searching_note else "";
-        u.label(.{ .x = inner.x, .y = fr.y + fr.h - 6 - search_h, .w = inner.w, .h = search_h }, searching, .{ .font = u.theme.small, .wrap = true, .color = u.theme.palette.dark_gray });
         if (n == 0) {
             u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "No devices.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
             return;
@@ -264,15 +306,24 @@ pub const Page = struct {
             const d = &b.devices.items[di];
             const y = inner.y + @as(i32, @intCast(k)) * row_h;
             if (k > 0) u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, u.theme.palette.dark_gray);
-            // The icon, text and buttons centred in the row above its rule.
-            const bw = if (d.paired) @max(u.buttonWidth("Disconnect", 96), u.buttonWidth("Connect", 96)) else u.buttonWidth("Set Up", 96);
-            const fw = u.buttonWidth("Forget", 70);
-            if (p.icon(app, d.icon)) |img| u.image(img, .{ .x = inner.x, .y = y + @divTrunc(row_h - 4 - icon_size, 2), .w = icon_size, .h = icon_size });
-            const tx = inner.x + icon_size + @max(8, @divTrunc(u.theme.metrics.line_height, 2));
-            const text_w = w - (tx - inner.x) - bw - 6 - (if (d.paired) fw + 6 else 0) - 8;
-            const ty = y + 1 + @divTrunc(row_h - 6 - (u.theme.metrics.line_height + 1 + u.theme.metrics.small_height), 2);
+
+            // The icon, the name over a line of detail, and the buttons,
+            // centred in the row above its rule.
+            var rl = try u.layout(.{ .x = inner.x, .y = y, .w = w, .h = row_h - 6 }, .{});
+            const line = try rl.row(rl.root, .{ .expand = true });
+            const icon_box = try rl.leaf(line, .fixed(icon_size), .fixed(icon_size), .{ .@"align" = .center });
+            const text = try rl.column(line, .{ .spacing = .none, .expand = true, .@"align" = .center });
+            const name = try rl.label(text, "", .normal, .{});
+            const detail = try rl.label(text, "", .small, .{});
+            const buttons = try rl.row(line, .{ .spacing = .half, .@"align" = .center });
+            const main = try rl.button(buttons, if (d.paired) "Disconnect" else "Set Up", .{ .min_width = 96 });
+            const forget = if (d.paired) try rl.button(buttons, "Forget", .{ .min_width = 70 }) else null;
+            rl.solve();
+
+            if (p.icon(app, d.icon)) |img| u.image(img, rl.rect(icon_box));
             var buf: [256]u8 = undefined;
-            u.label(.{ .x = tx, .y = ty, .w = text_w, .h = u.theme.metrics.line_height }, ui.fit(u.theme.fonts.normal, d.alias, text_w, &buf), .{});
+            const nr = rl.rect(name);
+            u.label(nr, ui.fit(u.theme.fonts.normal, d.alias, nr.w, &buf), .{});
             var sb: [96]u8 = undefined;
             const state: []const u8 = if (d.busy) |op| switch (op) {
                 .connect => "Connecting\u{2026}",
@@ -286,31 +337,27 @@ pub const Page = struct {
             } else "Not connected";
             // The type and maker before the state: "Mouse · Logitech · Connected".
             var lb: [192]u8 = undefined;
-            var line: std.Io.Writer = .fixed(&lb);
-            if (bluez.typeName(d.icon)) |t| line.print("{s} \u{00b7} ", .{t}) catch {};
-            if (d.company) |id| if (bluez.maker(id)) |m| line.print("{s} \u{00b7} ", .{m}) catch {};
-            line.writeAll(state) catch {};
+            var status: std.Io.Writer = .fixed(&lb);
+            if (bluez.typeName(d.icon)) |t| status.print("{s} \u{00b7} ", .{t}) catch {};
+            if (d.company) |id| if (bluez.maker(id)) |m| status.print("{s} \u{00b7} ", .{m}) catch {};
+            status.writeAll(state) catch {};
             var fb: [256]u8 = undefined;
-            u.label(.{ .x = tx, .y = ty + u.theme.metrics.line_height + 1, .w = text_w, .h = u.theme.metrics.small_height }, ui.fit(u.theme.small, line.buffered(), text_w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
+            const dr = rl.rect(detail);
+            u.label(dr, ui.fit(u.theme.small, status.buffered(), dr.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
 
-            var x = inner.x + w - bw - (if (d.paired) fw + 6 else 0);
             const idle = d.busy == null;
-            const bh = u.theme.metrics.button_height;
-            const by = y + @divTrunc(row_h - 6 - bh, 2);
-            const br: Rect = .{ .x = x, .y = by, .w = bw, .h = bh };
             if (!d.paired) {
-                if (u.button(Id.of(d.path, 1), br, "Set Up", .{ .enabled = idle })) b.deviceOp(d.path, .pair);
+                if (u.button(Id.of(d.path, 1), rl.rect(main), "Set Up", .{ .enabled = idle })) b.deviceOp(d.path, .pair);
                 continue;
             }
-            if (u.button(Id.of(d.path, 1), br, if (d.connected) "Disconnect" else "Connect", .{ .enabled = idle }))
+            if (u.button(Id.of(d.path, 1), rl.rect(main), if (d.connected) "Disconnect" else "Connect", .{ .enabled = idle }))
                 b.deviceOp(d.path, if (d.connected) .disconnect else .connect);
-            x += bw + 6;
-            if (u.button(Id.of(d.path, 2), .{ .x = x, .y = by, .w = fw, .h = bh }, "Forget", .{ .enabled = idle })) b.deviceOp(d.path, .remove);
+            if (u.button(Id.of(d.path, 2), rl.rect(forget.?), "Forget", .{ .enabled = idle })) b.deviceOp(d.path, .remove);
         }
     }
 
     /// The question BlueZ asks while setting a device up.
-    fn question(p: *Page, app: *App, r: Rect) !void {
+    fn question(p: *Page, app: *App, l: *const ui.Layout, h: Ask, text: []const u8) !void {
         const u = &app.ui;
         const b = p.bus;
         const q = b.prompt.?;
@@ -321,23 +368,12 @@ pub const Page = struct {
             p.field.setText(gpa, "") catch {};
             if (typing) u.focus = field_id;
         }
-        u.frameBox(r, "Setting Up a Device");
-        var buf: [256]u8 = undefined;
-        u.label(.{ .x = r.x + 12, .y = r.y + u.theme.metrics.frame_top, .w = r.w - 24, .h = questionH(u, b, r.w) }, questionText(b, &buf), .{ .wrap = true });
-        const bh = u.theme.metrics.button_height;
-        const by = r.y + r.h - 10 - bh;
+        u.frameBox(l.rect(h.group), "Setting Up a Device");
+        u.label(l.rect(h.text), text, .{ .wrap = true });
         var submitted = false;
-        if (typing) submitted = try u.textField(field_id, &p.field, .{ .x = r.x + 12, .y = by + @divTrunc(bh - u.theme.metrics.field_height, 2), .w = 160, .h = u.theme.metrics.field_height }, .{}) == .submitted;
-        const cw = u.buttonWidth("Cancel", 90);
-        const cancel: Rect = .{ .x = r.x + r.w - 12 - cw, .y = by, .w = cw, .h = bh };
-        if (q.kind != .display_pin and q.kind != .display_passkey) {
-            const yes_label = switch (q.kind) {
-                .confirm => "It Matches",
-                .authorize => "Allow",
-                else => "Set Up",
-            };
-            const yw = u.buttonWidth(yes_label, 110);
-            if (u.button(Id.of("bt-yes", 0), .{ .x = cancel.x - 6 - yw, .y = by, .w = yw, .h = bh }, yes_label, .{ .enabled = !typing or p.field.text.items.len > 0 }) or
+        if (h.field) |f| submitted = try u.textField(field_id, &p.field, l.rect(f), .{}) == .submitted;
+        if (h.yes) |yes| {
+            if (u.button(Id.of("bt-yes", 0), l.rect(yes), yesLabel(q.kind), .{ .enabled = !typing or p.field.text.items.len > 0 }) or
                 (submitted and p.field.text.items.len > 0))
             {
                 b.answer(true, p.field.text.items);
@@ -345,7 +381,7 @@ pub const Page = struct {
                 return;
             }
         }
-        if (u.button(Id.of("bt-no", 0), cancel, "Cancel", .{})) {
+        if (u.button(Id.of("bt-no", 0), l.rect(h.no), "Cancel", .{})) {
             b.answer(false, "");
             u.focus = null;
         }
