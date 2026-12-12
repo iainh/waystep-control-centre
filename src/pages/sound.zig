@@ -27,7 +27,7 @@ pub const Page = struct {
     /// The slider being dragged and its value, shown instead of the
     /// server's until the server catches up with the drag.
     held: ?struct { id: ui.Id, value: f32 } = null,
-    top: usize = 0,
+    rows: ui.Context.RowView = .init(36),
 
     pub fn init(app: *App) Page {
         const m = gpa.create(sound.Mixer) catch @panic("out of memory");
@@ -205,23 +205,18 @@ pub const Page = struct {
             u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "No programs are playing sound.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
             return;
         }
-        const row_h = rowH(u);
-        const visible: usize = @intCast(@max(1, @divTrunc(inner.h, row_h)));
-        const max_top = items.len -| visible;
-        var w = inner.w;
-        if (items.len > visible) {
-            w -= ui.scroller_width + 8;
-            u.scroller(Id.of("snd-scroll", 0), .{ .x = inner.x + inner.w - ui.scroller_width, .y = inner.y, .w = ui.scroller_width, .h = @as(i32, @intCast(visible)) * row_h - 8 }, &p.top, .{ .visible = visible, .total = items.len });
-        }
-        p.top = @min(p.top, max_top);
+        // The wheel scrolls the list unless a slider took it.
+        var rows = try u.beginRows(Id.of("snd-scroll", 0), inner, items.len, &p.rows, ui.Context.fixedRows(rowH(u)));
+        defer rows.end();
 
         // Each row: the program's name over what it plays, beside its
         // controls, all centred on the row.
         const choose = names.len > 1;
         const line = u.theme.metrics.line_height;
         const name_w = 10 * line;
-        for (items[p.top..@min(items.len, p.top + visible)], 0..) |*s, i| {
-            var rl = try u.layout(.{ .x = inner.x, .y = inner.y + @as(i32, @intCast(i)) * row_h, .w = w, .h = row_h - 8 }, .{});
+        while (rows.next()) |r| {
+            const s = &items[r.index];
+            var rl = try u.layout(.{ .x = r.rect.x, .y = r.rect.y, .w = r.rect.w, .h = r.rect.h - 8 }, .{});
             const row = try rl.row(rl.root, .{ .expand = true });
             const named = try rl.column(row, .{ .spacing = .none, .min_width = name_w, .max_width = name_w, .@"align" = .start });
             const name = try rl.label(named, "", .normal, .{});
@@ -246,13 +241,6 @@ pub const Page = struct {
                 if (try u.popUp(Id.of("snd-stream-out", s.index), rl.rect(o), &sel, .{ .items = names }))
                     m.moveStream(s.index, m.sinks.items[sel].index);
             }
-        }
-        // The wheel scrolls the list unless a slider took it.
-        if (u.event == .scroll and inner.contains(u.pointer)) {
-            const s = u.event.scroll;
-            p.top = if (s < 0) p.top -| @as(usize, @intCast(-s)) else @min(max_top, p.top + @as(usize, @intCast(s)));
-            u.event = .none;
-            u.changed = true;
         }
     }
 };

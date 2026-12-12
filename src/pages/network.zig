@@ -17,7 +17,6 @@ const App = @import("../main.zig").App;
 const nm = @import("../nm.zig");
 
 const gpa = std.heap.c_allocator;
-const max_rows = 64;
 const red: ui.Color = .{ .r = 0x90, .g = 0, .b = 0 };
 /// How often the networks are put in order of signal strength, in
 /// milliseconds, as on the Bluetooth page: rows do not jump about.
@@ -38,7 +37,7 @@ pub const Page = struct {
     bus: *nm.Nm,
     /// The page asked for a scan since it was shown.
     scanned: bool = false,
-    top: usize = 0,
+    rows: ui.Context.RowView = .init(40),
     /// The networks' names in the order shown, and when it was sorted.
     order: std.ArrayList([]u8) = .empty,
     sorted_at: i64 = 0,
@@ -271,38 +270,26 @@ pub const Page = struct {
         const u = &app.ui;
         const n = p.bus;
         p.orderNetworks(current);
-        const count = @min(p.order.items.len, max_rows);
+        const count = p.order.items.len;
         if (count == 0) {
             u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "Looking for networks\u{2026}", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
             return;
         }
-        const row_h = rowH(u);
-        const visible: usize = @intCast(@max(1, @divTrunc(inner.h, row_h)));
-        const max_top = count -| visible;
-        var w = inner.w;
-        if (count > visible) {
-            w -= ui.scroller_width + 8;
-            u.scroller(Id.of("nm-scroll", 0), .{ .x = inner.x + inner.w - ui.scroller_width, .y = inner.y, .w = ui.scroller_width, .h = @as(i32, @intCast(visible)) * row_h }, &p.top, .{ .visible = visible, .total = count });
-        }
-        p.top = @min(p.top, max_top);
-        if (u.event == .scroll and inner.contains(u.pointer)) {
-            const s = u.event.scroll;
-            p.top = if (s < 0) p.top -| @as(usize, @intCast(-s)) else @min(max_top, p.top + @as(usize, @intCast(s)));
-            u.event = .none;
-            u.changed = true;
-        }
-
-        for (p.order.items[p.top..@min(count, p.top + visible)], 0..) |ssid, k| {
+        var rows = try u.beginRows(Id.of("nm-scroll", 0), inner, count, &p.rows, ui.Context.fixedRows(rowH(u)));
+        defer rows.end();
+        while (rows.next()) |row| {
+            const ssid = p.order.items[row.index];
             const ap = n.best(ssid) orelse continue;
             const saved = n.savedFor(ssid);
             const sec = nm.security(ap);
-            const y = inner.y + @as(i32, @intCast(k)) * row_h;
-            if (k > 0) u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, u.theme.palette.dark_gray);
+            const y = row.rect.y;
+            const w = row.rect.w;
+            if (row.index > 0) u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, u.theme.palette.dark_gray);
 
             // The signal and lock, the name over a line of detail, and
             // the buttons, centred in the row above its rule; the
             // buttons keep their places when a network has no Forget.
-            var rl = try u.layout(.{ .x = inner.x, .y = y, .w = w, .h = row_h - 6 }, .{});
+            var rl = try u.layout(.{ .x = inner.x, .y = y, .w = w, .h = row.rect.h - 6 }, .{});
             const line = try rl.row(rl.root, .{ .expand = true });
             const icons = try rl.leaf(line, .fixed(31), .fixed(18), .{ .@"align" = .center });
             const text = try rl.column(line, .{ .spacing = .none, .expand = true, .@"align" = .center });

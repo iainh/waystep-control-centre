@@ -20,7 +20,6 @@ const App = @import("../main.zig").App;
 const bluez = @import("../bluez.zig");
 
 const gpa = std.heap.c_allocator;
-const max_rows = 64;
 const red: ui.Color = .{ .r = 0x90, .g = 0, .b = 0 };
 const icon_size = 32;
 /// How often the devices nearby are put in order of signal strength, in
@@ -48,7 +47,7 @@ pub const Page = struct {
     bus: *bluez.Bluez,
     /// The page started a search, which it stops when it is left.
     searching: bool = false,
-    top: usize = 0,
+    rows: ui.Context.RowView = .init(40),
     /// The PIN or number typed while setting a device up.
     field: ui.TextField,
     prompt_seen: u32 = 0,
@@ -269,47 +268,30 @@ pub const Page = struct {
     fn devices(p: *Page, app: *App, a: *const bluez.Adapter, inner: Rect) !void {
         const u = &app.ui;
         const b = p.bus;
-        var rows: [max_rows]usize = undefined;
-        var n: usize = 0;
+        const arena = u.arena.allocator();
+        var shown: std.ArrayList(usize) = .empty;
         for (b.devices.items, 0..) |d, i| {
-            if (n == max_rows or !d.paired or !std.mem.eql(u8, d.adapter, a.path)) continue;
-            rows[n] = i;
-            n += 1;
+            if (!d.paired or !std.mem.eql(u8, d.adapter, a.path)) continue;
+            try shown.append(arena, i);
         }
         p.orderNearby(a);
-        for (p.nearby.items) |path| {
-            if (n == max_rows) break;
-            rows[n] = b.deviceIndex(path) orelse continue;
-            n += 1;
-        }
+        for (p.nearby.items) |path| try shown.append(arena, b.deviceIndex(path) orelse continue);
+        const n = shown.items.len;
         if (n == 0) {
             u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "No devices.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
             return;
         }
-        const row_h = rowH(u);
-        const visible: usize = @intCast(@max(1, @divTrunc(inner.h, row_h)));
-        const max_top = n -| visible;
-        var w = inner.w;
-        if (n > visible) {
-            w -= ui.scroller_width + 8;
-            u.scroller(Id.of("bt-scroll", 0), .{ .x = inner.x + inner.w - ui.scroller_width, .y = inner.y, .w = ui.scroller_width, .h = @as(i32, @intCast(visible)) * row_h }, &p.top, .{ .visible = visible, .total = n });
-        }
-        p.top = @min(p.top, max_top);
-        if (u.event == .scroll and inner.contains(u.pointer)) {
-            const s = u.event.scroll;
-            p.top = if (s < 0) p.top -| @as(usize, @intCast(-s)) else @min(max_top, p.top + @as(usize, @intCast(s)));
-            u.event = .none;
-            u.changed = true;
-        }
-
-        for (rows[p.top..@min(n, p.top + visible)], 0..) |di, k| {
-            const d = &b.devices.items[di];
-            const y = inner.y + @as(i32, @intCast(k)) * row_h;
-            if (k > 0) u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, u.theme.palette.dark_gray);
+        var rows = try u.beginRows(Id.of("bt-scroll", 0), inner, n, &p.rows, ui.Context.fixedRows(rowH(u)));
+        defer rows.end();
+        while (rows.next()) |row| {
+            const d = &b.devices.items[shown.items[row.index]];
+            const y = row.rect.y;
+            const w = row.rect.w;
+            if (row.index > 0) u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, u.theme.palette.dark_gray);
 
             // The icon, the name over a line of detail, and the buttons,
             // centred in the row above its rule.
-            var rl = try u.layout(.{ .x = inner.x, .y = y, .w = w, .h = row_h - 6 }, .{});
+            var rl = try u.layout(.{ .x = inner.x, .y = y, .w = w, .h = row.rect.h - 6 }, .{});
             const line = try rl.row(rl.root, .{ .expand = true });
             const icon_box = try rl.leaf(line, .fixed(icon_size), .fixed(icon_size), .{ .@"align" = .center });
             const text = try rl.column(line, .{ .spacing = .none, .expand = true, .@"align" = .center });
