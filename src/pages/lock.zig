@@ -2,7 +2,7 @@
 //! Screen Lock settings and KDE's Screen Locking page set it: how long
 //! without input before the screen goes blank, whether it then locks and
 //! how soon, locking before the computer sleeps, and the locker WayStep
-//! runs (swaylock by default), with a warning when it is not installed.
+//! runs (waystep-lock by default), with a warning when it is not installed.
 //! Lock Now asks logind to lock the session, as `loginctl lock-session`.
 
 const std = @import("std");
@@ -75,7 +75,7 @@ pub const Page = struct {
         p.lock_sel = p.lock_delay.index(s.readInt("ScreenLockDelay", 0));
         const cmd = s.readString(gpa, "LockCommand");
         defer if (cmd) |x| gpa.free(x);
-        p.command.setText(cmd orelse "swaylock -f");
+        p.command.setText(cmd orelse "waystep-lock -f");
         p.found = installed(app, p.command.text.items);
         return p;
     }
@@ -160,7 +160,7 @@ pub const Page = struct {
         // Saved when Return is pressed or the field loses the keyboard.
         if (res == .submitted or (p.editing and !p.command.focused)) p.saveCommand(app);
         p.editing = p.command.focused;
-        const hint = if (!p.found) "This program is not installed, so WayStep cannot lock the screen. Install swaylock, or name another locker." else "A locker that uses the Wayland session lock, such as swaylock -f.";
+        const hint = if (!p.found) "This program is not installed, so WayStep cannot lock the screen. Install waystep-lock, or name another locker." else "A locker that uses the Wayland session lock, such as waystep-lock -f or swaylock -f.";
         const hw = lr.w - 24 - kw;
         u.label(.{ .x = x + kw, .y = cy + fh + 4, .w = hw, .h = @max(28, u.wrapH(u.small_font, hw, hint)) }, hint, .{ .font = u.small_font, .wrap = true, .color = if (p.found) wings.black else .{ .r = 0x90, .g = 0, .b = 0 } });
         const bh = u.buttonH();
