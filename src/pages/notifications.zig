@@ -48,63 +48,72 @@ pub const Page = struct {
 
     pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
+        const small = u.theme.small;
+        var l = try u.layout(area, .{ .spacing = .wide });
 
-        const row = u.theme.metrics.row_height;
-        const fh = u.theme.metrics.field_height;
-
-        // Whether they show, each with a hint below it.
+        // Whether they show, each with a hint below it, in from the box.
         const show_hint = "Turn this off to use another notification program, such as mako.";
         const dnd_hint = "Only critical notifications, such as a low battery, are shown.";
-        const hint_w = area.w - 48;
-        const show_h = @max(14, u.wrapHeight(u.theme.small, hint_w, show_hint));
-        const dnd_h = @max(14, u.wrapHeight(u.theme.small, hint_w, dnd_hint));
-        const y0 = area.y + u.theme.metrics.frame_top - 2;
-        const dy = y0 + row + show_h + 8;
-        const gr: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = dy + row + dnd_h + 16 - area.y };
-        u.frameBox(gr, "Notifications");
-        if (u.checkBox(Id.of("nt-show", 0), .{ .x = gr.x + 12, .y = y0, .w = gr.w - 24, .h = row }, "Show notifications", &p.show))
-            p.saved(app.store.writeBool("Notifications", p.show));
-        u.label(.{ .x = gr.x + 36, .y = y0 + row, .w = hint_w, .h = show_h }, show_hint, .{ .font = u.theme.small, .wrap = true });
-        if (u.checkBox(Id.of("nt-dnd", 0), .{ .x = gr.x + 12, .y = dy, .w = gr.w - 24, .h = row }, "Do Not Disturb", &p.dnd))
-            p.saved(app.store.writeBool("NotificationDoNotDisturb", p.dnd));
-        u.label(.{ .x = gr.x + 36, .y = dy + row, .w = hint_w, .h = dnd_h }, dnd_hint, .{ .font = u.theme.small, .wrap = true });
+        const shown = try l.group(l.root, .{});
+        var checks: [2]ui.Layout.Handle = undefined;
+        var hints: [2]ui.Layout.Handle = undefined;
+        for ([_][]const u8{ "Show notifications", "Do Not Disturb" }, [_][]const u8{ show_hint, dnd_hint }, 0..) |name, hint, i| {
+            const pair = try l.column(shown, .{ .spacing = .none });
+            checks[i] = try l.checkBox(pair, name, .{});
+            const indented = try l.row(pair, .{ .spacing = .none });
+            _ = try l.leaf(indented, .fixed(24), .{}, .{});
+            hints[i] = try l.wrapLabel(indented, hint, .small, .{ .expand = true });
+        }
+
+        // Where and how long: the picture of the screen beside the
+        // controls, the test button level with the picture's foot.
+        const popups = try l.group(l.root, .{ .expand = true });
+        const beside = try l.row(popups, .{ .spacing = .wide });
+        const screen = try l.leaf(beside, .fixed(200), .fixed(125), .{ .@"align" = .start });
+        const controls = try l.column(beside, .{ .expand = true });
+        const form = try l.form(controls, .{});
+        const position = try l.formRow(form, "Position");
+        const position_pop = try l.popUp(position.row, &position_names, .{ .expand = true });
+        const timeout = try l.formRow(form, "Show for");
+        const timeout_bar = try l.slider(timeout.row, .{ .expand = true, .min_width = 4 * u.theme.metrics.line_height });
+        const secs_w = u.labelWidth(small, "30 seconds");
+        const secs_label = try l.leaf(timeout.row, .fixed(secs_w), .fixed(u.theme.metrics.small_height), .{ .@"align" = .center });
+        const hint = "Programs may ask for longer; critical notifications stay until you dismiss them.";
+        const hint_label = try l.wrapLabel(controls, hint, .small, .{});
+        _ = try l.glue(controls);
+        const send = try l.button(controls, "Send a Test Notification", .{ .@"align" = .start });
 
         // A note across the page's foot.
         const note = if (p.status.len > 0) p.status else "Click a notification to open it, or with the right button to dismiss it.";
-        const note_h = @max(u.theme.metrics.small_height, u.wrapHeight(u.theme.small, area.w, note));
+        const note_label = try l.wrapLabel(l.root, note, .small, .{});
+        l.solve();
 
-        // Where and how long.
-        const pr: Rect = .{ .x = area.x, .y = gr.y + gr.h + 12, .w = area.w, .h = area.y + area.h - gr.y - gr.h - 12 - note_h - 4 };
-        u.frameBox(pr, "Popups");
-        const screen: Rect = .{ .x = pr.x + 16, .y = pr.y + u.theme.metrics.frame_top + 4, .w = 200, .h = 125 };
-        p.picture(app, screen);
-        const x = screen.x + screen.w + 24;
-        const w = pr.x + pr.w - 12 - x;
-        const lw = @max(72, u.labelsWidth(&.{ "Position", "Show for" }) + 2);
-        u.label(.{ .x = x, .y = screen.y + @divTrunc(fh - u.theme.metrics.line_height, 2), .w = lw - 2, .h = u.theme.metrics.line_height }, "Position", .{});
-        if (try u.popUp(Id.of("nt-position", 0), .{ .x = x + lw, .y = screen.y, .w = w - lw, .h = fh }, &p.position, .{ .items = &position_names }))
+        // Painted and handled.
+        u.frameBox(l.rect(shown), "Notifications");
+        if (u.checkBox(Id.of("nt-show", 0), l.rect(checks[0]), "Show notifications", &p.show))
+            p.saved(app.store.writeBool("Notifications", p.show));
+        u.label(l.rect(hints[0]), show_hint, .{ .font = small, .wrap = true });
+        if (u.checkBox(Id.of("nt-dnd", 0), l.rect(checks[1]), "Do Not Disturb", &p.dnd))
+            p.saved(app.store.writeBool("NotificationDoNotDisturb", p.dnd));
+        u.label(l.rect(hints[1]), dnd_hint, .{ .font = small, .wrap = true });
+
+        u.frameBox(l.rect(popups), "Popups");
+        p.picture(app, l.rect(screen));
+        u.label(l.rect(position.label), "Position", .{});
+        if (try u.popUp(Id.of("nt-position", 0), l.rect(position_pop), &p.position, .{ .items = &position_names }))
             p.setPosition(app, p.position);
-        const ty = screen.y + fh + 18;
-        u.label(.{ .x = x, .y = ty + @divTrunc(row - u.theme.metrics.line_height, 2) + 1, .w = lw - 2, .h = u.theme.metrics.line_height }, "Show for", .{});
-        const secs_w = @max(64, u.labelWidth(u.theme.small, "30 seconds"));
-        const sr: Rect = .{ .x = x + lw, .y = ty, .w = w - lw - secs_w - 6, .h = row };
-        if (u.settingSlider(Id.of("nt-timeout", 0), sr, &p.timeout, .{ .min = 1, .max = 30 }))
+        u.label(l.rect(timeout.label), "Show for", .{});
+        if (u.settingSlider(Id.of("nt-timeout", 0), l.rect(timeout_bar), &p.timeout, .{ .min = 1, .max = 30 }))
             p.saved(app.store.writeInt("NotificationTimeout", @intFromFloat(@round(p.timeout))));
         var buf: [24]u8 = undefined;
         const secs: i32 = @intFromFloat(@round(p.timeout));
-        u.label(.{ .x = sr.x + sr.w + 6, .y = sr.y + @divTrunc(row - u.theme.metrics.line_height, 2) + 1, .w = secs_w, .h = u.theme.metrics.line_height }, std.fmt.bufPrint(&buf, "{d} second{s}", .{ secs, if (secs == 1) "" else "s" }) catch "", .{ .font = u.theme.small });
-        const hint = "Programs may ask for longer; critical notifications stay until you dismiss them.";
-        const hy = ty + row + 8;
-        const hh = @max(28, u.wrapHeight(u.theme.small, w, hint));
-        u.label(.{ .x = x, .y = hy, .w = w, .h = hh }, hint, .{ .font = u.theme.small, .wrap = true });
-        // At the picture's foot, else below the hint.
-        const bh = u.theme.metrics.button_height;
-        const by = @max(screen.y + screen.h - bh, hy + hh + 5);
-        if (u.button(Id.of("nt-test", 0), .{ .x = x, .y = by, .w = @min(w, u.buttonWidth("Send a Test Notification", 180)), .h = bh }, "Send a Test Notification", .{})) {
+        u.label(l.rect(secs_label), std.fmt.bufPrint(&buf, "{d} second{s}", .{ secs, if (secs == 1) "" else "s" }) catch "", .{ .font = small });
+        u.label(l.rect(hint_label), hint, .{ .font = small, .wrap = true });
+        if (u.button(Id.of("nt-test", 0), l.rect(send), "Send a Test Notification", .{})) {
             p.status = if (sendTest()) "" else "No notification service answered.";
         }
 
-        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.theme.small, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else u.theme.palette.black });
+        u.label(l.rect(note_label), note, .{ .font = small, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else null });
     }
 
     /// The screen, with a notification in each place it can go: the
