@@ -28,11 +28,6 @@ fn rowH(u: *const Ui) i32 {
     return @max(40, @max(u.theme.metrics.line_height + u.theme.metrics.small_height + 10, u.theme.metrics.button_height + 16));
 }
 
-/// From a frame's top to its first line of text.
-fn frameText(u: *const Ui) i32 {
-    return u.theme.metrics.frame_top - 2;
-}
-
 fn nowMs() i64 {
     var ts: c.struct_timespec = undefined;
     _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
@@ -67,17 +62,14 @@ pub const Page = struct {
         p.scanned = false;
     }
 
-    fn message(app: *App, area: Rect, text: []const u8) void {
+    fn message(app: *App, area: Rect, text: []const u8) !void {
         const u = &app.ui;
-        const text_h = @max(34, u.wrapHeight(null, area.w - 24, text));
-        const r: Rect = .{ .x = area.x, .y = area.y, .w = area.w, .h = u.theme.metrics.frame_top + text_h + 14 };
-        u.frameBox(r, "Network");
-        u.label(.{ .x = r.x + 12, .y = r.y + u.theme.metrics.frame_top, .w = r.w - 24, .h = text_h }, text, .{ .wrap = true });
-    }
-
-    /// The height of a wired device's frame.
-    fn wiredH(u: *const Ui) i32 {
-        return frameText(u) + u.theme.metrics.line_height + 4 + u.theme.metrics.small_height + 12;
+        var l = try u.layout(area, .{});
+        const g = try l.group(l.root, .{});
+        const t = try l.wrapLabel(g, text, .normal, .{});
+        l.solve();
+        u.frameBox(l.rect(g), "Network");
+        u.label(l.rect(t), text, .{ .wrap = true });
     }
 
     /// What the password panel asks.
@@ -85,10 +77,55 @@ pub const Page = struct {
         return std.fmt.bufPrint(buf, "Type the password for \u{201c}{s}\u{201d}.", .{ssid}) catch "";
     }
 
-    /// The height of the password panel's question.
-    fn askH(u: *const Ui, w: i32, ssid: []const u8) i32 {
-        var buf: [256]u8 = undefined;
-        return @max(32, u.wrapHeight(null, w - 24, askText(&buf, ssid)));
+    const Handle = ui.Layout.Handle;
+
+    /// A wired device's box: its state over its address, beside its
+    /// button.
+    const Wired = struct { d: *const nm.Device, group: Handle, state: Handle, details: Handle, button: Handle };
+
+    fn addWired(l: *ui.Layout, d: *const nm.Device) !Wired {
+        const g = try l.group(l.root, .{});
+        const line = try l.row(g, .{});
+        const text = try l.column(line, .{ .spacing = .half, .expand = true, .@"align" = .center });
+        const state = try l.label(text, "", .normal, .{});
+        const details_label = try l.label(text, "", .small, .{});
+        const button = try l.button(line, "Disconnect", .{ .min_width = 96, .@"align" = .center });
+        return .{ .d = d, .group = g, .state = state, .details = details_label, .button = button };
+    }
+
+    /// The Wi-Fi box: its switch, the network in use, and the networks
+    /// nearby in the rest of it.
+    const Wifi = struct { group: Handle, check: Handle, off: ?Handle, status: Handle, rows: Handle };
+
+    const off_text = "Turned off by airplane mode or a wireless switch.";
+
+    fn addWifi(p: *Page, u: *const Ui, l: *ui.Layout) !Wifi {
+        const g = try l.group(l.root, .{ .expand = true });
+        const top = try l.row(g, .{});
+        const check = try l.checkBox(top, "Wi-Fi", .{ .min_width = 120 });
+        const off = if (!p.bus.wifi_hardware) try l.label(top, off_text, .normal, .{ .expand = true, .min_width = 0 }) else null;
+        // In from the switch, as what it shows depends on it.
+        const status_row = try l.row(g, .{ .spacing = .none });
+        _ = try l.leaf(status_row, .fixed(24), .{}, .{});
+        const status = try l.label(status_row, "", .small, .{ .expand = true });
+        const rows = try l.leaf(g, .{}, .{ .min = rowH(u) }, .{ .expand = true });
+        return .{ .group = g, .check = check, .off = off, .status = status, .rows = rows };
+    }
+
+    /// The panel asking for a new network's password.
+    const Ask = struct { group: Handle, question: Handle, field: Handle, show: Handle, join: Handle, cancel: Handle };
+
+    fn addAsk(l: *ui.Layout, question: []const u8) !Ask {
+        const g = try l.group(l.root, .{});
+        const q = try l.wrapLabel(g, question, .normal, .{});
+        const line = try l.row(g, .{});
+        const field = try l.field(line, .{ .@"align" = .center });
+        const show = try l.checkBox(line, "Show", .{ .@"align" = .center });
+        _ = try l.glue(line);
+        const buttons = try l.row(line, .{ .spacing = .half, .@"align" = .center });
+        const join = try l.button(buttons, "Join", .{ .min_width = 90 });
+        const cancel = try l.button(buttons, "Cancel", .{ .min_width = 90 });
+        return .{ .group = g, .question = q, .field = field, .show = show, .join = join, .cancel = cancel };
     }
 
     pub fn pass(p: *Page, app: *App, area: Rect) !void {
@@ -100,26 +137,27 @@ pub const Page = struct {
             .absent => return message(app, area, "NetworkManager is not running."),
             .running => {},
         }
-        var y = area.y;
-        var any = false;
+        var l = try u.layout(area, .{ .spacing = .wide });
+        var wired_boxes: std.ArrayList(Wired) = .empty;
         for (n.devices.items.items) |*d| {
             if (d.kind != nm.ethernet or !d.managed()) continue;
-            any = true;
-            p.wired(app, d, .{ .x = area.x, .y = y, .w = area.w, .h = wiredH(u) });
-            y += wiredH(u) + 10;
+            try wired_boxes.append(l.gpa, try addWired(&l, d));
         }
+        const wifi_device = n.wifiDevice();
+        if (wired_boxes.items.len == 0 and wifi_device == null) return message(app, area, "This computer has no network devices that NetworkManager manages.");
+        const wifi = if (wifi_device != null) try p.addWifi(u, &l) else null;
+        if (wifi == null) _ = try l.glue(l.root);
+        var ask_buf: [256]u8 = undefined;
+        const question = if (p.asking) |s| askText(&ask_buf, s) else "";
+        const ask = if (p.asking != null) try addAsk(&l, question) else null;
         const note = n.err orelse "Networks you join are saved, and joined again by themselves when they are in range.";
-        const note_h = @max(14, u.wrapHeight(u.theme.small, area.w, note));
-        const prompt_h: i32 = if (p.asking) |s| u.theme.metrics.frame_top + askH(u, area.w, s) + 16 + u.theme.metrics.button_height + 10 else 0;
-        const bottom = area.y + area.h - note_h - 4 - (if (prompt_h > 0) prompt_h + 10 else 0);
-        if (n.wifiDevice()) |d| {
-            any = true;
-            p.wifiBox(app, d, .{ .x = area.x, .y = y, .w = area.w, .h = bottom - y });
-        }
-        if (!any) return message(app, area, "This computer has no network devices that NetworkManager manages.");
-        if (p.asking != null) try p.passwordPanel(app, .{ .x = area.x, .y = bottom + 10, .w = area.w, .h = prompt_h });
+        const note_label = try l.wrapLabel(l.root, note, .small, .{});
+        l.solve();
 
-        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.theme.small, .wrap = true, .color = if (n.err != null) red else u.theme.palette.black });
+        for (wired_boxes.items) |w| p.wired(app, &l, w);
+        if (wifi) |h| try p.wifiBox(app, wifi_device.?, &l, h);
+        if (ask) |h| try p.passwordPanel(app, &l, h, question);
+        u.label(l.rect(note_label), note, .{ .font = u.theme.small, .wrap = true, .color = if (n.err != null) red else null });
     }
 
     /// The address, gateway and name servers of a connected device,
@@ -134,50 +172,43 @@ pub const Page = struct {
         }
     }
 
-    fn wired(p: *Page, app: *App, d: *const nm.Device, r: Rect) void {
+    fn wired(p: *Page, app: *App, l: *const ui.Layout, h: Wired) void {
         const u = &app.ui;
         const n = p.bus;
+        const d = h.d;
         var tb: [64]u8 = undefined;
-        u.frameBox(r, std.fmt.bufPrint(&tb, "Wired ({s})", .{d.iface}) catch "Wired");
+        u.frameBox(l.rect(h.group), std.fmt.bufPrint(&tb, "Wired ({s})", .{d.iface}) catch "Wired");
         const state: []const u8 = if (d.connected()) "Connected" else if (d.connecting()) "Connecting\u{2026}" else if (d.state == 20) "Cable unplugged" else "Not connected";
-        const bw = @max(u.buttonWidth("Disconnect", 96), u.buttonWidth("Connect", 96));
-        const tw = r.w - 24 - bw - 8;
-        const top = r.y + frameText(u);
-        u.label(.{ .x = r.x + 12, .y = top, .w = tw, .h = u.theme.metrics.line_height }, state, .{});
+        u.label(l.rect(h.state), state, .{});
         if (d.connected()) {
             var lb: [256]u8 = undefined;
             var line: std.Io.Writer = .fixed(&lb);
             details(n, d, &line);
             var fb: [256]u8 = undefined;
-            u.label(.{ .x = r.x + 12, .y = top + u.theme.metrics.line_height + 4, .w = tw, .h = u.theme.metrics.small_height }, ui.fit(u.theme.small, line.buffered(), tw, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
+            const r = l.rect(h.details);
+            u.label(r, ui.fit(u.theme.small, line.buffered(), r.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
         }
         const active = d.connected() or d.connecting();
-        const bh = u.theme.metrics.button_height;
-        const br: Rect = .{ .x = r.x + r.w - 12 - bw, .y = top + @divTrunc(u.theme.metrics.line_height + u.theme.metrics.small_height + 2 - bh, 2), .w = bw, .h = bh };
-        if (u.button(Id.of(d.path, 1), br, if (active) "Disconnect" else "Connect", .{ .enabled = d.state >= 30 })) {
+        if (u.button(Id.of(d.path, 1), l.rect(h.button), if (active) "Disconnect" else "Connect", .{ .enabled = d.state >= 30 })) {
             if (active) n.disconnect(d) else n.connectDevice(d);
         }
     }
 
-    fn wifiBox(p: *Page, app: *App, d: *const nm.Device, r: Rect) void {
+    fn wifiBox(p: *Page, app: *App, d: *const nm.Device, l: *const ui.Layout, h: Wifi) !void {
         const u = &app.ui;
         const n = p.bus;
-        u.frameBox(r, "Wi-Fi");
+        u.frameBox(l.rect(h.group), "Wi-Fi");
         var on = n.wifi_enabled;
-        const cy = r.y + frameText(u);
-        const check_w = @max(120, u.checkWidth("Wi-Fi") + 8);
-        if (u.checkBox(Id.of("nm-wifi", 0), .{ .x = r.x + 12, .y = cy, .w = check_w, .h = u.theme.metrics.row_height }, "Wi-Fi", &on)) n.setWifi(on);
-        if (!n.wifi_hardware) {
-            // Beside the switch, further left when the font is large.
-            const off = "Turned off by airplane mode or a wireless switch.";
-            const ox = @max(r.x + 12 + u.checkWidth("Wi-Fi") + 12, @min(r.x + 14 + check_w, r.x + r.w - 12 - u.labelWidth(null, off)));
+        if (u.checkBox(Id.of("nm-wifi", 0), l.rect(h.check), "Wi-Fi", &on)) n.setWifi(on);
+        if (h.off) |off| {
             var ob: [256]u8 = undefined;
-            u.label(.{ .x = ox, .y = cy + @divTrunc(u.theme.metrics.row_height - u.theme.metrics.line_height, 2) + 1, .w = r.x + r.w - 12 - ox, .h = u.theme.metrics.line_height }, ui.fit(u.theme.fonts.normal, off, r.x + r.w - 12 - ox, &ob), .{ .color = red });
+            const r = l.rect(off);
+            u.label(r, ui.fit(u.theme.fonts.normal, off_text, r.w, &ob), .{ .color = red });
         }
-        const sy = cy + u.theme.metrics.row_height + 4;
+        const sr = l.rect(h.status);
         if (!n.wifi_enabled or !n.wifi_hardware) {
             p.scanned = false;
-            u.label(.{ .x = r.x + 36, .y = sy, .w = r.w - 48, .h = u.theme.metrics.small_height }, "Turn Wi-Fi on to see the networks nearby.", .{ .font = u.theme.small });
+            u.label(sr, "Turn Wi-Fi on to see the networks nearby.", .{ .font = u.theme.small });
             return;
         }
         if (!p.scanned and d.state >= 30) {
@@ -192,10 +223,9 @@ pub const Page = struct {
             line.print("{s} \u{201c}{s}\u{201d}", .{ if (d.connected()) "Connected to" else "Connecting to", current }) catch {};
             if (d.connected()) details(n, d, &line);
             var fb: [256]u8 = undefined;
-            u.label(.{ .x = r.x + 36, .y = sy, .w = r.w - 48, .h = u.theme.metrics.small_height }, ui.fit(u.theme.small, line.buffered(), r.w - 48, &fb), .{ .font = u.theme.small });
+            u.label(sr, ui.fit(u.theme.small, line.buffered(), sr.w, &fb), .{ .font = u.theme.small });
         }
-        const ly = sy + u.theme.metrics.small_height + 8;
-        p.networks(app, d, .{ .x = r.x + 12, .y = ly, .w = r.w - 24, .h = r.y + r.h - ly - 8 }, current);
+        try p.networks(app, d, l.rect(h.rows), current);
     }
 
     /// The networks nearby: names kept in `order`, new ones added, those
@@ -237,7 +267,7 @@ pub const Page = struct {
         }
     };
 
-    fn networks(p: *Page, app: *App, d: *const nm.Device, inner: Rect, current: []const u8) void {
+    fn networks(p: *Page, app: *App, d: *const nm.Device, inner: Rect, current: []const u8) !void {
         const u = &app.ui;
         const n = p.bus;
         p.orderNetworks(current);
@@ -268,45 +298,53 @@ pub const Page = struct {
             const sec = nm.security(ap);
             const y = inner.y + @as(i32, @intCast(k)) * row_h;
             if (k > 0) u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, u.theme.palette.dark_gray);
-            // The icons, text and buttons centred in the row above its rule.
-            const by = y + @divTrunc(row_h - 6 - 18, 2);
-            bars(u, inner.x + 2, by, ap.strength);
-            if (sec != .open) lock(u, inner.x + 23, by + 9);
-            const bw = @max(u.buttonWidth("Disconnect", 96), u.buttonWidth("Connect", 96));
-            const fw = u.buttonWidth("Forget", 70);
-            const tx = inner.x + 36 + @divTrunc(u.theme.metrics.line_height - 16, 2);
-            const text_w = w - (tx - inner.x) - bw - 6 - fw - 8;
-            const ty = y + 1 + @divTrunc(row_h - 6 - (u.theme.metrics.line_height + 1 + u.theme.metrics.small_height), 2);
+
+            // The signal and lock, the name over a line of detail, and
+            // the buttons, centred in the row above its rule; the
+            // buttons keep their places when a network has no Forget.
+            var rl = try u.layout(.{ .x = inner.x, .y = y, .w = w, .h = row_h - 6 }, .{});
+            const line = try rl.row(rl.root, .{ .expand = true });
+            const icons = try rl.leaf(line, .fixed(31), .fixed(18), .{ .@"align" = .center });
+            const text = try rl.column(line, .{ .spacing = .none, .expand = true, .@"align" = .center });
+            const name = try rl.label(text, "", .normal, .{});
+            const detail = try rl.label(text, "", .small, .{});
+            const buttons = try rl.row(line, .{ .spacing = .half, .@"align" = .center });
+            const join = try rl.button(buttons, "Disconnect", .{ .min_width = 96 });
+            const forget = try rl.button(buttons, "Forget", .{ .min_width = 70 });
+            rl.solve();
+
+            const ir = rl.rect(icons);
+            bars(u, ir.x + 2, ir.y, ap.strength);
+            if (sec != .open) lock(u, ir.x + 23, ir.y + 9);
             var buf: [256]u8 = undefined;
-            u.label(.{ .x = tx, .y = ty, .w = text_w, .h = u.theme.metrics.line_height }, ui.fit(u.theme.fonts.normal, ssid, text_w, &buf), .{});
+            const nr = rl.rect(name);
+            u.label(nr, ui.fit(u.theme.fonts.normal, ssid, nr.w, &buf), .{});
 
             const in_use = std.mem.eql(u8, ssid, current);
             const joining = if (n.joining) |j| std.mem.eql(u8, j.ssid, ssid) else false;
             var lb: [128]u8 = undefined;
-            var line: std.Io.Writer = .fixed(&lb);
+            var status: std.Io.Writer = .fixed(&lb);
             if (joining or (in_use and !d.connected())) {
-                line.writeAll("Connecting\u{2026} \u{00b7} ") catch {};
+                status.writeAll("Connecting\u{2026} \u{00b7} ") catch {};
             } else if (in_use) {
-                line.writeAll("Connected \u{00b7} ") catch {};
-            } else if (saved != null) line.writeAll("Saved \u{00b7} ") catch {};
-            line.writeAll(switch (sec) {
+                status.writeAll("Connected \u{00b7} ") catch {};
+            } else if (saved != null) status.writeAll("Saved \u{00b7} ") catch {};
+            status.writeAll(switch (sec) {
                 .open => "Open",
                 .psk, .sae => "Secured",
                 .wep => "Secured with WEP",
                 .enterprise => "Secured with a sign-in",
             }) catch {};
-            line.print(" \u{00b7} Signal {d}%", .{ap.strength}) catch {};
+            status.print(" \u{00b7} Signal {d}%", .{ap.strength}) catch {};
             var fb: [256]u8 = undefined;
-            u.label(.{ .x = tx, .y = ty + u.theme.metrics.line_height + 1, .w = text_w, .h = u.theme.metrics.small_height }, ui.fit(u.theme.small, line.buffered(), text_w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
+            const dr = rl.rect(detail);
+            u.label(dr, ui.fit(u.theme.small, status.buffered(), dr.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
 
-            const bx = inner.x + w - bw - fw - 6;
-            const bh = u.theme.metrics.button_height;
-            const bty = y + @divTrunc(row_h - 6 - bh, 2);
-            if (u.button(Id.of(ap.path, 1), .{ .x = bx, .y = bty, .w = bw, .h = bh }, if (in_use) "Disconnect" else "Connect", .{ .enabled = !joining })) {
+            if (u.button(Id.of(ap.path, 1), rl.rect(join), if (in_use) "Disconnect" else "Connect", .{ .enabled = !joining })) {
                 if (in_use) n.disconnect(d) else p.connect(app, ssid, sec, saved != null);
             }
             if (saved) |s| {
-                if (u.button(Id.of(ap.path, 2), .{ .x = bx + bw + 6, .y = bty, .w = fw, .h = bh }, "Forget", .{})) n.forget(s);
+                if (u.button(Id.of(ap.path, 2), rl.rect(forget), "Forget", .{})) n.forget(s);
             }
         }
     }
@@ -339,7 +377,7 @@ pub const Page = struct {
     }
 
     /// The panel asking for a new network's password.
-    fn passwordPanel(p: *Page, app: *App, r: Rect) !void {
+    fn passwordPanel(p: *Page, app: *App, l: *const ui.Layout, h: Ask, question: []const u8) !void {
         const u = &app.ui;
         const ssid = p.asking.?;
         const field_id = Id.of("nm-password", 0);
@@ -347,25 +385,18 @@ pub const Page = struct {
             p.asked = false;
             u.focus = field_id;
         }
-        u.frameBox(r, "Joining a Network");
-        var buf: [256]u8 = undefined;
-        u.label(.{ .x = r.x + 12, .y = r.y + u.theme.metrics.frame_top, .w = r.w - 24, .h = askH(u, r.w, ssid) }, askText(&buf, ssid), .{ .wrap = true });
-        const bh = u.theme.metrics.button_height;
-        const by = r.y + r.h - 10 - bh;
-        const field_w = 200;
-        const submitted = try u.textField(field_id, &p.password, .{ .x = r.x + 12, .y = by + @divTrunc(bh - u.theme.metrics.field_height, 2), .w = field_w, .h = u.theme.metrics.field_height }, .{}) == .submitted;
-        if (u.checkBox(Id.of("nm-show", 0), .{ .x = r.x + 22 + field_w, .y = by + @divTrunc(bh - u.theme.metrics.row_height, 2), .w = @max(120, u.checkWidth("Show") + 8), .h = u.theme.metrics.row_height }, "Show", &p.show_password))
+        u.frameBox(l.rect(h.group), "Joining a Network");
+        u.label(l.rect(h.question), question, .{ .wrap = true });
+        const submitted = try u.textField(field_id, &p.password, l.rect(h.field), .{}) == .submitted;
+        if (u.checkBox(Id.of("nm-show", 0), l.rect(h.show), "Show", &p.show_password))
             p.password.secure = !p.show_password;
         // A WPA password has 8 to 63 characters (or 64 hex digits).
         const ok = p.password.text.items.len >= 8;
-        const cw = u.buttonWidth("Cancel", 90);
-        const jw = u.buttonWidth("Join", 90);
-        const cancel: Rect = .{ .x = r.x + r.w - 12 - cw, .y = by, .w = cw, .h = bh };
-        if (u.button(Id.of("nm-join", 0), .{ .x = cancel.x - 6 - jw, .y = by, .w = jw, .h = bh }, "Join", .{ .enabled = ok }) or (submitted and ok)) {
+        if (u.button(Id.of("nm-join", 0), l.rect(h.join), "Join", .{ .enabled = ok }) or (submitted and ok)) {
             p.bus.join(ssid, p.password.text.items);
             return p.stopAsking(app);
         }
-        if (u.button(Id.of("nm-cancel", 0), cancel, "Cancel", .{})) p.stopAsking(app);
+        if (u.button(Id.of("nm-cancel", 0), l.rect(h.cancel), "Cancel", .{})) p.stopAsking(app);
     }
 };
 
