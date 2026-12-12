@@ -208,7 +208,7 @@ pub const Page = struct {
         var visible: ?Handle = null;
         var off: ?Handle = null;
         if (a.powered) {
-            visible = try l.checkBox(adapter, vis_text, .{});
+            visible = try l.wrapCheckBox(adapter, vis_text, .{});
         } else {
             const indented = try l.row(adapter, .{ .spacing = .none });
             _ = try l.leaf(indented, .fixed(24), .{}, .{});

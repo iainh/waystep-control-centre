@@ -151,7 +151,7 @@ pub const Page = struct {
     /// Check boxes across grid `g` from `row.*`, into `out`.
     fn addSwitches(l: *ui.Layout, g: Handle, row: *u16, comptime list: []const Switch, out: []Handle) !void {
         for (list, out) |sw, *h| {
-            h.* = try l.checkBox(g, sw.label, .{ .at = .{ .column = 0, .row = row.* }, .span = .{ .columns = 2 } });
+            h.* = try l.wrapCheckBox(g, sw.label, .{ .at = .{ .column = 0, .row = row.* }, .span = .{ .columns = 2 } });
             row.* += 1;
         }
     }

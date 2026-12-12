@@ -113,7 +113,7 @@ pub const Page = struct {
         // Locking: the delay in from the check box it depends on, its
         // pop-up level with the blanking's.
         const lock_group = try l.group(l.root, .{ .expand = true });
-        const auto = try l.checkBox(lock_group, "Lock the screen automatically", .{});
+        const auto = try l.wrapCheckBox(lock_group, "Lock the screen automatically", .{});
         const delay_row = try l.row(lock_group, .{ .spacing = .half });
         const indent = 24;
         _ = try l.leaf(delay_row, .fixed(indent - @divTrunc(u.theme.metrics.item_spacing, 2)), .{}, .{});
@@ -121,7 +121,7 @@ pub const Page = struct {
         const delay_pop = try l.popUp(delay_row, lock_items, .{ .min_width = 180 });
         const never_text = "The screen never blanks.";
         const never_label = try l.wrapLabel(delay_row, never_text, .small, .{ .expand = true });
-        const suspend_check = try l.checkBox(lock_group, "Lock before the computer sleeps", .{});
+        const suspend_check = try l.wrapCheckBox(lock_group, "Lock before the computer sleeps", .{});
 
         // The locker, its hint below its field.
         const locker = try l.form(lock_group, .{ .spacing = .half });

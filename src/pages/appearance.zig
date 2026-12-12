@@ -509,7 +509,7 @@ pub const Page = struct {
         const caption_label = try l.label(side, caption, .bold, .{ .min_width = 0 });
         _ = try l.space(side, 0);
         const keep = "Keep my fonts when changing theme";
-        const keep_check = try l.checkBox(side, keep, .{});
+        const keep_check = try l.wrapCheckBox(side, keep, .{});
         const status = if (p.status.len > 0) try l.label(side, p.status, .small, .{ .min_width = 0 }) else null;
 
         // The windows and the pointer, side by side; the icons below.
