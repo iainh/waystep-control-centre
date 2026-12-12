@@ -281,79 +281,84 @@ pub const Page = struct {
 
     pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
-        const row = u.theme.metrics.row_height;
-        const gap = 6;
+        const small = u.theme.small;
+        var l = try u.layout(area, .{ .spacing = .wide });
+
         // Applications' font, then WayStep's, with room for two rows more
-        // so the sample beside it has height.
-        var widest: i32 = 0;
-        for (roles) |r| widest = @max(widest, u.textWidth(null, r.label));
-        const rl: Rect = .{ .x = area.x, .y = area.y, .w = @max(170, widest + 16), .h = @as(i32, roles.len + 2) * row + 4 };
-        if (u.list(Id.of("font-role", 0), rl, roles.len, &p.role_list, Ui.delegate(p, drawRole), .{ .row_height = row }).clicked) {
-            p.status = "";
-            p.select(app);
-        }
+        // so the sample beside it, on white like a page, has height.
+        const top = try l.row(l.root, .{ .spacing = .wide });
+        const role_list = try l.list(top, roles.len + 2, .{});
+        const sample = try l.leaf(top, .{}, .{}, .{ .expand = true });
 
-        // The sample, on white like a page.
-        const sr: Rect = .{ .x = rl.x + rl.w + 16, .y = area.y, .w = area.x + area.w - rl.x - rl.w - 16, .h = rl.h };
-        u.fill(sr, u.theme.palette.white);
-        if (u.painting()) ui.look.well(u.canvas(), &u.theme.palette, sr, false);
-        const f = p.sample orelse u.theme.fonts.normal;
-        const fh: i32 = @intCast(f.height);
-        u.label(.{ .x = sr.x + 8, .y = sr.y + @divTrunc(sr.h - fh, 2), .w = sr.w - 16, .h = fh }, p.role().sample, .{ .font = f, .alignment = .center, .back = u.theme.palette.white });
-        if (p.foreign) u.label(.{ .x = sr.x + 8, .y = sr.y + sr.h - u.theme.metrics.small_height - 4, .w = sr.w - 16, .h = u.theme.metrics.small_height }, "Set another way; choosing here replaces it.", .{ .font = u.theme.small, .alignment = .center, .back = u.theme.palette.white });
+        // The family, searched, beside the style and size, the list and
+        // the column filling the page's height.
+        const bottom = try l.row(l.root, .{ .spacing = .wide, .expand = true });
+        const families = try l.column(bottom, .{ .spacing = .half, .expand = true });
+        const search_row = try l.row(families, .{});
+        const family_label = try l.label(search_row, "Family", .normal, .{});
+        const search = try l.field(search_row, .{ .expand = true });
+        const family_stack = try l.stack(families, .{ .expand = true });
+        const family_list = try l.list(family_stack, 5, .{});
+        const none_box = try l.column(family_stack, .{ .inset = .{ .px = 8 } });
+        const none_note = "No family matches.";
+        const none = try l.label(none_box, none_note, .small, .{ .@"align" = .start });
 
-        // The style and size, in a column as wide as its widest control;
-        // the family list takes the rest.
-        const size_w = u.popUpWidth(&size_names, 70);
-        const unit_w = @max(u.labelWidth(u.theme.small, "points"), u.labelWidth(u.theme.small, "pixels"));
-        const need = @max(@max(u.checkWidth("Bold"), u.checkWidth("Italic")), @max(size_w + 8 + unit_w, u.buttonWidth("Use Default", 140)));
-        // Where it starts at the default font, else further left.
-        const x = @min(area.x + 324, area.x + area.w - need);
-        const side_w = area.x + area.w - x;
+        const side = try l.column(bottom, .{ .spacing = .half });
+        const style_label = try l.label(side, "Style", .normal, .{});
+        const bold = try l.checkBox(side, "Bold", .{});
+        const italic = try l.checkBox(side, "Italic", .{});
+        _ = try l.space(side, u.theme.metrics.item_spacing);
+        const size_label = try l.label(side, "Size", .normal, .{});
+        const size_row = try l.row(side, .{ .@"align" = .start });
+        const size_pop = try l.popUp(size_row, &size_names, .{ .min_width = 70, .@"align" = .center });
+        const unit = if (p.role().apps) "points" else "pixels";
+        const unit_label = try l.label(size_row, unit, .small, .{ .@"align" = .center });
+        _ = try l.glue(side);
+        const use_default = try l.button(side, "Use Default", .{ .min_width = 140, .@"align" = .start });
 
-        // The family, searched.
-        const y0 = rl.y + rl.h + 16;
-        const field_h = u.theme.metrics.field_height;
-        const fw = x - 24 - area.x;
-        const family_w = u.labelWidth(null, "Family");
-        u.label(.{ .x = area.x, .y = y0 + @divTrunc(field_h - u.theme.metrics.line_height, 2), .w = family_w, .h = u.theme.metrics.line_height }, "Family", .{});
-        if (try u.textField(Id.of("font-search", 0), &p.search, .{ .x = area.x + family_w + 8, .y = y0, .w = fw - family_w - 8, .h = field_h }, .{}) == .edited) p.filter();
         // A note across the page's foot says what the font changes, or
         // what went wrong.
         const note = if (p.status.len > 0) p.status else if (p.role().apps)
             "The text in programs' windows, menus and buttons, as GTK sets it. GTK programs, WayStep, its file manager and this window change at once; other programs when they next start."
         else
             "Part of WayStep itself; it changes at once.";
-        const note_h = u.wrapHeight(u.theme.small, area.w, note);
-        const status_h = note_h + 8;
-        const fl: Rect = .{ .x = area.x, .y = y0 + field_h + gap, .w = fw, .h = area.y + area.h - y0 - field_h - gap - status_h };
-        if (u.list(Id.of("font-family", 0), fl, p.shown.items.len, &p.family_list, Ui.delegate(p, drawFamily), .{ .row_height = row }).clicked) if (p.family_list.selected) |r| {
+        const note_label = try l.wrapLabel(l.root, note, .small, .{});
+        l.solve();
+
+        // Painted and handled.
+        if (u.list(Id.of("font-role", 0), l.rect(role_list), roles.len, &p.role_list, Ui.delegate(p, drawRole), .{}).clicked) {
+            p.status = "";
+            p.select(app);
+        }
+        const sr = l.rect(sample);
+        u.fill(sr, u.theme.palette.white);
+        if (u.painting()) ui.look.well(u.canvas(), &u.theme.palette, sr, false);
+        const f = p.sample orelse u.theme.fonts.normal;
+        const fh: i32 = @intCast(f.height);
+        u.label(.{ .x = sr.x + 8, .y = sr.y + @divTrunc(sr.h - fh, 2), .w = sr.w - 16, .h = fh }, p.role().sample, .{ .font = f, .alignment = .center, .back = u.theme.palette.white });
+        if (p.foreign) u.label(.{ .x = sr.x + 8, .y = sr.y + sr.h - u.theme.metrics.small_height - 4, .w = sr.w - 16, .h = u.theme.metrics.small_height }, "Set another way; choosing here replaces it.", .{ .font = small, .alignment = .center, .back = u.theme.palette.white });
+
+        u.label(l.rect(family_label), "Family", .{});
+        if (try u.textField(Id.of("font-search", 0), &p.search, l.rect(search), .{}) == .edited) p.filter();
+        if (u.list(Id.of("font-family", 0), l.rect(family_list), p.shown.items.len, &p.family_list, Ui.delegate(p, drawFamily), .{}).clicked) if (p.family_list.selected) |r| {
             const fam = gpa.dupe(u8, p.families.items[p.shown.items[r]]) catch return;
             gpa.free(p.spec.family);
             p.spec.family = fam;
             p.save(app);
         };
-        if (p.shown.items.len == 0) u.label(.{ .x = fl.x + 8, .y = fl.y + 8, .w = fl.w - 16, .h = u.theme.metrics.small_height }, "No family matches.", .{ .font = u.theme.small });
+        if (p.shown.items.len == 0) u.label(l.rect(none), none_note, .{ .font = small });
 
-        var y = y0 + @divTrunc(field_h - u.theme.metrics.line_height, 2);
-        u.label(.{ .x = x, .y = y, .w = side_w, .h = u.theme.metrics.line_height }, "Style", .{});
-        y += u.theme.metrics.line_height + gap;
-        if (u.checkBox(Id.of("font-bold", 0), .{ .x = x, .y = y, .w = side_w, .h = row }, "Bold", &p.spec.bold)) p.save(app);
-        y += row + 4;
-        if (u.checkBox(Id.of("font-italic", 0), .{ .x = x, .y = y, .w = side_w, .h = row }, "Italic", &p.spec.italic)) p.save(app);
-        y += row + 16;
-        u.label(.{ .x = x, .y = y, .w = side_w, .h = u.theme.metrics.line_height }, "Size", .{});
-        y += u.theme.metrics.line_height + gap;
+        u.label(l.rect(style_label), "Style", .{});
+        if (u.checkBox(Id.of("font-bold", 0), l.rect(bold), "Bold", &p.spec.bold)) p.save(app);
+        if (u.checkBox(Id.of("font-italic", 0), l.rect(italic), "Italic", &p.spec.italic)) p.save(app);
+        u.label(l.rect(size_label), "Size", .{});
         var size = nearestSize(p.spec.size);
-        if (try u.popUp(Id.of("font-size", 0), .{ .x = x, .y = y, .w = size_w, .h = field_h }, &size, .{ .items = &size_names })) {
+        if (try u.popUp(Id.of("font-size", 0), l.rect(size_pop), &size, .{ .items = &size_names })) {
             p.spec.size = sizes[size];
             p.save(app);
         }
-        u.label(.{ .x = x + size_w + 8, .y = y + @divTrunc(field_h - u.theme.metrics.small_height, 2), .w = unit_w, .h = u.theme.metrics.small_height }, if (p.role().apps) "points" else "pixels", .{ .font = u.theme.small });
-        const button_h = u.theme.metrics.button_height;
-        const button_y = fl.y + fl.h - button_h;
-
-        if (u.button(Id.of("font-default", 0), .{ .x = x, .y = button_y, .w = u.buttonWidth("Use Default", 140), .h = button_h }, "Use Default", .{})) {
+        u.label(l.rect(unit_label), unit, .{ .font = small });
+        if (u.button(Id.of("font-default", 0), l.rect(use_default), "Use Default", .{})) {
             const r = p.role();
             const s = (if (r.apps) Spec.fromPango(gpa, r.default) else Spec.parse(gpa, r.default)).?;
             p.spec.deinit(gpa);
@@ -361,7 +366,7 @@ pub const Page = struct {
             p.save(app);
             p.filter();
         }
-        u.label(.{ .x = area.x, .y = area.y + area.h - note_h, .w = area.w, .h = note_h }, note, .{ .font = u.theme.small, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else u.theme.palette.black });
+        u.label(l.rect(note_label), note, .{ .font = small, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else null });
     }
 
     fn drawRole(_: *Page, u: *Ui, row: Ui.Row) void {
