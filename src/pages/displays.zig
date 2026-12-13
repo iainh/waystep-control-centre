@@ -63,9 +63,8 @@ pub const Page = struct {
 
     pub fn init(app: *App) Page {
         var p: Page = .{};
-        const w = app.win;
-        if (w.output_manager_name != 0)
-            p.outputs = Outputs.bind(w.registry, w.output_manager_name, w.output_manager_version, onChange, app) catch null;
+        if (app.disp.global("zwlr_output_manager_v1")) |g|
+            p.outputs = Outputs.bind(app.disp.registry, g.name, g.version, onChange, app) catch null;
         return p;
     }
 

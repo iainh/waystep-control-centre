@@ -9,7 +9,7 @@ const c = @import("c");
 const toolkit = @import("toolkit");
 const build_options = @import("build_options");
 const raster = toolkit.raster;
-const Window = @import("window.zig");
+const client = toolkit.client;
 const ui = toolkit.ui;
 const Id = ui.Id;
 const Ui = ui.Context;
@@ -61,7 +61,8 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
 };
 
 pub const App = struct {
-    win: *Window.Window,
+    disp: *client.Display,
+    win: *client.Surface,
     ui: Ui,
     store: Store,
     lib: *toolkit.font.Library,
@@ -179,7 +180,7 @@ pub const App = struct {
             try app.ui.theme.setFonts(app.lib, cfg.atZoom(z));
             app.layout();
         }
-        app.win.setZoom(z);
+        app.disp.setZoom(z);
     }
 
     /// Starts or stops the one-second tick.
@@ -211,7 +212,7 @@ pub const App = struct {
     }
 
     /// GTK's settings changed, perhaps the font.
-    fn onGtkSettings(ctx: *anyopaque) void {
+    fn onGtkSettings(ctx: *anyopaque, _: i32) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         const st = &app.store;
         if (app.gtk.changed(gpa, st.io, st.env, st.home())) app.reloadFonts();
@@ -277,15 +278,15 @@ pub const App = struct {
         app.network.leave();
     }
 
-    fn paint(ctx: *anyopaque, p: *ui.Paint) void {
+    fn paint(ctx: *anyopaque, p: *ui.Paint) ?ui.Rect {
         const app: *App = @ptrCast(@alignCast(ctx));
         // Input between paints is handled at the height painted.
         app.page_h = app.pageHeight();
         app.ui.begin(.none, p.surface());
         app.pass() catch |e| std.log.err("drawing the window: {t}", .{e});
         app.ui.end();
-        if (app.ui.cursorChange()) |shape| app.win.setCursor(shape);
         app.ui.changed = false;
+        return null;
     }
 
     fn overlay(ctx: *anyopaque, p: *ui.Paint) ?ui.Rect {
@@ -293,15 +294,10 @@ pub const App = struct {
         return app.ui.overlay(p.surface());
     }
 
-    fn input(ctx: *anyopaque, ev: Window.Input) void {
+    fn input(ctx: *anyopaque, ev: client.Input) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         const u = &app.ui;
         const e: ui.Event = switch (ev) {
-            .enter => |m| blk: {
-                u.pointerEntered(.default);
-                u.pointer = .{ .x = m.x, .y = m.y };
-                break :blk .motion;
-            },
             .motion => |m| blk: {
                 u.pointer = .{ .x = m.x, .y = m.y };
                 break :blk .motion;
@@ -314,17 +310,23 @@ pub const App = struct {
             .release => |r| .{ .release = r.button },
             .scroll => |s| .{ .scroll = s.steps },
             .key => |k| .{ .key = .{ .key = .fromKeysym(k.sym, k.utf8), .mods = k.mods } },
+            .focus => return,
         };
         u.begin(e, null);
         app.pass() catch |err| std.log.err("handling input: {t}", .{err});
         u.end();
-        if (u.cursorChange()) |shape| app.win.setCursor(shape);
         if (u.changed or e != .motion) app.win.redraw();
         u.changed = false;
     }
 
-    fn onWake(ctx: *anyopaque) void {
+    fn onClose(ctx: *anyopaque) void {
         const app: *App = @ptrCast(@alignCast(ctx));
+        app.disp.quit();
+    }
+
+    fn onWake(ctx: *anyopaque, fd: i32) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        client.drain(fd);
         app.background.wake(app);
         app.bluetooth.bus.ready();
         app.network.bus.ready();
@@ -332,21 +334,22 @@ pub const App = struct {
     }
 
     /// NetworkManager sent something.
-    fn onNetworkManager(ctx: *anyopaque) void {
+    fn onNetworkManager(ctx: *anyopaque, _: i32) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         app.network.bus.ready();
         app.win.redraw();
     }
 
     /// BlueZ sent something.
-    fn onBluez(ctx: *anyopaque) void {
+    fn onBluez(ctx: *anyopaque, _: i32) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         app.bluetooth.bus.ready();
         app.win.redraw();
     }
 
-    fn onTick(ctx: *anyopaque) void {
+    fn onTick(ctx: *anyopaque, fd: i32) void {
         const app: *App = @ptrCast(@alignCast(ctx));
+        client.drain(fd);
         app.displays.tick(app);
         app.win.redraw();
     }
@@ -433,7 +436,12 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.page_h = 0;
     app.page_top = 0;
     app.wake_fd = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);
-    app.win = try Window.Window.connect(.{ .ctx = app, .paint = App.paint, .input = App.input, .overlay = App.overlay }, "WayStep Control Centre", "waystep-control-centre", base_width, base_height);
+    app.disp = try client.Display.connect();
+    app.win = try app.disp.window(.{ .ctx = app, .paint = App.paint, .overlay = App.overlay, .ui = &app.ui, .input = App.input, .close = App.onClose }, "WayStep Control Centre", "waystep-control-centre", base_width, base_height);
+    // Its size follows its contents: the compositor does not resize it.
+    app.win.setFixed();
+    // The first configure, with the screen's bounds the zoom must fit.
+    _ = c.wl_display_roundtrip(app.disp.display);
     // Made for WINGs' default font, then for the desktop's.
     app.ui = try Ui.init(gpa, app.lib, .{});
     try app.fitFonts();
@@ -452,13 +460,12 @@ fn run(init: std.process.Init, start: Section) !u8 {
     // Laid out again, now the pages can say how wide they need to be.
     app.ready = true;
     try app.fitFonts();
-    app.win.run(5, .{
-        .{ .fd = app.gtk.fd, .ready = App.onGtkSettings, .raw = true },
-        .{ .fd = app.timer_fd, .ready = App.onTick },
-        .{ .fd = app.wake_fd, .ready = App.onWake },
-        .{ .fd = app.network.bus.fd, .ready = App.onNetworkManager, .raw = true },
-        .{ .fd = app.bluetooth.bus.fd, .ready = App.onBluez, .raw = true },
-    });
+    app.disp.watch(app.gtk.fd, app, App.onGtkSettings);
+    app.disp.watch(app.timer_fd, app, App.onTick);
+    app.disp.watch(app.wake_fd, app, App.onWake);
+    app.disp.watch(app.network.bus.fd, app, App.onNetworkManager);
+    app.disp.watch(app.bluetooth.bus.fd, app, App.onBluez);
+    app.disp.run();
     return 0;
 }
 

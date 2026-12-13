@@ -251,7 +251,7 @@ pub const Page = struct {
         p.sample = null;
         var shown = p.spec;
         shown.points = false;
-        shown.size = @intFromFloat(@max(1, @round(@as(f32, @floatFromInt(p.spec.pixels())) / app.win.zoom)));
+        shown.size = @intFromFloat(@max(1, @round(@as(f32, @floatFromInt(p.spec.pixels())) / app.disp.zoom)));
         const n = if (raw) |r| gpa.dupeSentinel(u8, r, 0) catch return else shown.name(gpa) catch return;
         defer gpa.free(n);
         p.sample = app.lib.createFont(n) catch null;
