@@ -284,6 +284,7 @@ pub const App = struct {
         app.ui.begin(.none, p.surface());
         app.pass() catch |e| std.log.err("drawing the window: {t}", .{e});
         app.ui.end();
+        if (app.ui.cursorChange()) |shape| app.win.setCursor(shape);
         app.ui.changed = false;
     }
 
@@ -296,6 +297,11 @@ pub const App = struct {
         const app: *App = @ptrCast(@alignCast(ctx));
         const u = &app.ui;
         const e: ui.Event = switch (ev) {
+            .enter => |m| blk: {
+                u.pointerEntered(.default);
+                u.pointer = .{ .x = m.x, .y = m.y };
+                break :blk .motion;
+            },
             .motion => |m| blk: {
                 u.pointer = .{ .x = m.x, .y = m.y };
                 break :blk .motion;
@@ -312,6 +318,7 @@ pub const App = struct {
         u.begin(e, null);
         app.pass() catch |err| std.log.err("handling input: {t}", .{err});
         u.end();
+        if (u.cursorChange()) |shape| app.win.setCursor(shape);
         if (u.changed or e != .motion) app.win.redraw();
         u.changed = false;
     }
