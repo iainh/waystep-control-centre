@@ -14,6 +14,10 @@
 #include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <pthread.h>
+#include <pwd.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <linux/input-event-codes.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>

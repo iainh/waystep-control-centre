@@ -18,12 +18,13 @@ Settings, with sections in a sidebar and changes applied as they are made.
 | Sound | The output sounds play through, its volume, balance and mute; the input recorded from, its volume and mute; and each program playing sound, with its volume, mute and the output it plays through. It talks to PipeWire through its PulseAudio service (pipewire-pulse), or to PulseAudio, and changes apply at once. |
 | Notifications | Whether WayStep shows notifications, Do Not Disturb (critical ones still show), the corner or edge they appear at, picked on a picture of the screen (`NotificationPosition`), and how long they stay (`NotificationTimeout`). A button sends a test notification. |
 | Screen Lock | When the screen blanks (`ScreenBlankDelay`), whether and how long after blanking it locks (`ScreenLock`, `ScreenLockDelay`), locking before sleep (`LockOnSuspend`) and the locker program (`LockCommand`, waystep-lock by default), with a warning when it isn't installed. Lock Now locks at once through logind. |
+| Account | The picture the login screen shows, chosen from WayStep's account pictures or any picture, cropped square to at most 256 pixels and kept as `~/.face`, readable by anyone so the login screen can show it; the full name, through AccountsService; and the password, through `passwd`, which asks PAM to check the current password and the new one's strength. Without AccountsService the full name shows but can't be changed here; with it the picture goes to AccountsService too, which GNOME's and KDE's login screens read. |
 
 It writes the defaults domains with the same code as WayStep's
 `waystep-wdwrite`, `waystep-setbg` and `waystep-setstyle`, and a running
 WayStep applies the change at once.
 
-`--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|apps` opens on a section.
+`--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|account|apps` opens on a section.
 
 ## Building
 
@@ -31,7 +32,8 @@ It builds against a WayStep source tree beside this one (`../waystep`, see
 `build.zig.zon`), whose `src/toolkit.zig` exports the WINGs widgets and
 the immediate-mode widgets built on them, fonts, raster images, defaults
 domains and themes. Beyond WayStep's own requirements it needs
-`wayland-client` and `wayland-protocols`.
+`wayland-client` and `wayland-protocols`. At run time the Account page
+uses AccountsService, if it is installed, to change the full name.
 
 ```sh
 zig build -Doptimize=ReleaseSafe --prefix /usr/local install

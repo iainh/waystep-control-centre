@@ -24,6 +24,7 @@ const Keyboard = @import("pages/keyboard.zig").Page;
 const Mouse = @import("pages/mouse.zig").Page;
 const NotificationsPage = @import("pages/notifications.zig").Page;
 const Lock = @import("pages/lock.zig").Page;
+const Account = @import("pages/account.zig").Page;
 const Sound = @import("pages/sound.zig").Page;
 const Bluetooth = @import("pages/bluetooth.zig").Page;
 const Network = @import("pages/network.zig").Page;
@@ -42,7 +43,7 @@ const min_row_h = 52;
 const icon_size = 48;
 const title_x = 64;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, account, apps };
 
 /// `short` names a section in the sidebar when its title is too wide.
 const sections = [_]struct { section: Section, title: []const u8, icon: []const u8, short: ?[]const u8 = null }{
@@ -57,6 +58,7 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
     .{ .section = .sound, .title = "Sound", .icon = @embedFile("icons/sound.xpm") },
     .{ .section = .notifications, .title = "Notifications", .icon = @embedFile("icons/notifications.xpm") },
     .{ .section = .lock, .title = "Screen Lock", .icon = @embedFile("icons/lock.xpm") },
+    .{ .section = .account, .title = "Account", .icon = @embedFile("icons/account.xpm") },
     .{ .section = .apps, .title = "Default Apps", .icon = @embedFile("icons/apps.xpm") },
 };
 
@@ -97,6 +99,7 @@ pub const App = struct {
     sound: Sound,
     notifications: NotificationsPage,
     lock: Lock,
+    account: Account,
     /// GTK's settings, watched to follow a change to the font.
     gtk: toolkit.gtk_settings.Watcher,
     /// A one-second tick for pages that count down.
@@ -206,6 +209,7 @@ pub const App = struct {
         app.fitFonts() catch return;
         const f = app.ui.theme.fonts.normal;
         for ([_]*ui.TextField{ &app.fonts.search, &app.bluetooth.field, &app.network.password, &app.lock.command }) |t| t.setFont(f);
+        app.account.setFonts(app);
         // The page shows the font as it is now, its sample at the new zoom.
         app.fonts.select(app);
         app.redraw();
@@ -267,6 +271,7 @@ pub const App = struct {
             .sound => try app.sound.pass(app, area),
             .notifications => try app.notifications.pass(app, area),
             .lock => try app.lock.pass(app, area),
+            .account => try app.account.pass(app, area),
             .apps => try app.apps.pass(app, area),
         }
     }
@@ -328,6 +333,7 @@ pub const App = struct {
         const app: *App = @ptrCast(@alignCast(ctx));
         client.drain(fd);
         app.background.wake(app);
+        app.account.wake();
         app.bluetooth.bus.ready();
         app.network.bus.ready();
         app.win.redraw();
@@ -390,11 +396,11 @@ pub fn fontConfig(store: *Store) ui.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|account|apps]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
         \\mouse and touchpad, network, Bluetooth, sound, notifications,
-        \\screen lock and default applications.
+        \\screen lock, your account and default applications.
         \\
     , .{});
     return 1;
@@ -457,6 +463,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.sound = Sound.init(app);
     app.notifications = NotificationsPage.init(app);
     app.lock = Lock.init(app);
+    app.account = Account.init(app);
     // Laid out again, now the pages can say how wide they need to be.
     app.ready = true;
     try app.fitFonts();
@@ -479,5 +486,6 @@ test {
     _ = @import("nm.zig");
     _ = @import("thumbs.zig");
     _ = @import("portal.zig");
+    _ = @import("passwd.zig");
     _ = @import("preview.zig");
 }

@@ -132,7 +132,7 @@ pub const Thumbs = struct {
         const sub = try raster.getSubImage(src, crop.x, crop.y, crop.w, crop.h);
         defer sub.release();
         const thumb = try raster.smoothScaleImage(sub, width, height, .mitchell);
-        if (cached) |p| writePng(thumb, p);
+        if (cached) |p| writePng(thumb, p) catch {};
         return thumb;
     }
 };
@@ -182,18 +182,20 @@ fn makePath(dir: [:0]u8) void {
     }
 }
 
-/// Writes `img` (RGB, as smoothScaleImage makes it) as a PNG, through a
-/// temporary file so a reader never sees half of one.
-fn writePng(img: *const raster.Image, path: [:0]const u8) void {
-    const tmp = std.fmt.allocPrintSentinel(gpa, "{s}.{d}.tmp", .{ path, c.getpid() }, 0) catch return;
+/// Writes `img` as a PNG, through a temporary file so a reader never
+/// sees half of one.
+pub fn writePng(img: *const raster.Image, path: [:0]const u8) !void {
+    const tmp = try std.fmt.allocPrintSentinel(gpa, "{s}.{d}.tmp", .{ path, c.getpid() }, 0);
     defer gpa.free(tmp);
     var png = std.mem.zeroes(c.png_image);
     png.version = c.PNG_IMAGE_VERSION;
     png.width = img.width;
     png.height = img.height;
     png.format = if (img.hasAlpha()) c.PNG_FORMAT_RGBA else c.PNG_FORMAT_RGB;
-    if (c.png_image_write_to_file(&png, tmp.ptr, 0, img.data.ptr, 0, null) == 0 or c.rename(tmp.ptr, path.ptr) != 0)
+    if (c.png_image_write_to_file(&png, tmp.ptr, 0, img.data.ptr, 0, null) == 0 or c.rename(tmp.ptr, path.ptr) != 0) {
         _ = c.unlink(tmp.ptr);
+        return error.Write;
+    }
 }
 
 test "a thumbnail shows the middle of a picture, cropped to 16:10" {

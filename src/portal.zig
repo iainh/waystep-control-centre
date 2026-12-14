@@ -8,7 +8,8 @@ const c = @import("c");
 
 const gpa = std.heap.c_allocator;
 
-pub const Mode = enum { folder, pictures };
+/// A folder, pictures to add, or one picture to use.
+pub const Mode = enum { folder, pictures, picture };
 
 /// Requests made, for unique handle tokens; only the chooser's thread
 /// counts, one request at a time.
@@ -159,15 +160,19 @@ fn appendOpenFile(msg: *c.DBusMessage, mode: Mode, token: [:0]const u8) !void {
     var it: c.DBusMessageIter = undefined;
     c.dbus_message_iter_init_append(msg, &it);
     try appendString(&it, "");
-    try appendString(&it, if (mode == .folder) "Add a Folder of Pictures" else "Add Pictures");
+    try appendString(&it, switch (mode) {
+        .folder => "Add a Folder of Pictures",
+        .pictures => "Add Pictures",
+        .picture => "Choose a Picture",
+    });
     var opts: c.DBusMessageIter = undefined;
     if (c.dbus_message_iter_open_container(&it, c.DBUS_TYPE_ARRAY, "{sv}", &opts) == 0) return error.OutOfMemory;
     try option(&opts, "handle_token", "s", token);
     try option(&opts, "modal", "b", true);
     try option(&opts, "directory", "b", mode == .folder);
     try option(&opts, "multiple", "b", mode == .pictures);
-    try option(&opts, "accept_label", "s", @as([:0]const u8, "Add"));
-    if (mode == .pictures) {
+    try option(&opts, "accept_label", "s", @as([:0]const u8, if (mode == .picture) "Choose" else "Add"));
+    if (mode != .folder) {
         // filters a(sa(us)): one filter by MIME type (1) and pattern (0).
         var entry: c.DBusMessageIter = undefined;
         var variant: c.DBusMessageIter = undefined;

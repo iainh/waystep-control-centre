@@ -1,0 +1,425 @@
+//! Account: the picture and full name the login screen shows, and the
+//! password, as GNOME's Users panel and macOS's Users & Groups set them.
+//! The picture is cropped square and kept as ~/.face, which the login
+//! screen reads, and given to AccountsService when it runs; the full name
+//! is changed through AccountsService, which lets a user change their own
+//! without a password. The password is changed with passwd.
+
+const std = @import("std");
+const c = @import("c");
+const toolkit = @import("toolkit");
+const build_options = @import("build_options");
+const raster = toolkit.raster;
+const ui = toolkit.ui;
+const Id = ui.Id;
+const Ui = ui.Context;
+const Rect = ui.Rect;
+const App = @import("../main.zig").App;
+const accounts = @import("../accounts.zig");
+const dbus = @import("../dbus.zig");
+const Chooser = @import("../portal.zig").Chooser;
+const Change = @import("../passwd.zig").Change;
+const writePng = @import("../thumbs.zig").writePng;
+
+const gpa = std.heap.c_allocator;
+
+/// The largest picture kept, as the login screen reduces it.
+const face_side = 256;
+/// The picture shown, and the stock pictures, in logical pixels.
+const tile_side = 96;
+const cell_side = 68;
+const face_in_cell = 56;
+const error_color: ui.Color = .{ .r = 0x90, .g = 0, .b = 0 };
+
+/// A stock picture, from share/pixmaps/faces/waystep.
+const Face = struct { path: [:0]u8, image: *raster.Image };
+
+pub const Page = struct {
+    uid: u32,
+    /// The login name, and the full name as last saved.
+    login: []u8,
+    full: []u8,
+    /// ~/.face.
+    face_path: [:0]u8,
+    /// AccountsService answered, so the full name can be changed.
+    service: bool = false,
+    /// The pictures and the account have been read: the first time the
+    /// page is shown.
+    loaded: bool = false,
+    picture: ?*raster.Image = null,
+    faces: std.ArrayList(Face) = .empty,
+    list: Ui.ListState = .{},
+    chooser: Chooser,
+    name: ui.TextField,
+    /// The name field had the keyboard in the last pass.
+    editing: bool = false,
+    current: ui.TextField,
+    new: ui.TextField,
+    confirm: ui.TextField,
+    change: *Change,
+    /// The first letter shown without a picture, as large as the login
+    /// screen draws it for the tile's size.
+    initial_font: ?*toolkit.font.WMFont = null,
+    status: []const u8 = "",
+    /// The status says something went wrong.
+    failed: bool = false,
+
+    pub fn init(app: *App) Page {
+        const f = app.ui.theme.fonts.normal;
+        const change = gpa.create(Change) catch @panic("out of memory");
+        change.* = .{ .wake_fd = app.wake_fd };
+        var p: Page = .{
+            .uid = c.getuid(),
+            .login = &.{},
+            .full = &.{},
+            .face_path = std.fmt.allocPrintSentinel(gpa, "{s}/.face", .{app.store.home()}, 0) catch @panic("out of memory"),
+            .chooser = .{ .wake_fd = app.wake_fd },
+            .name = ui.TextField.init(f, .{ .h = 22 }),
+            .current = ui.TextField.init(f, .{ .h = 22 }),
+            .new = ui.TextField.init(f, .{ .h = 22 }),
+            .confirm = ui.TextField.init(f, .{ .h = 22 }),
+            .change = change,
+        };
+        for ([_]*ui.TextField{ &p.current, &p.new, &p.confirm }) |t| t.secure = true;
+        p.initial_font = app.ui.theme.fonts.boldOfSize(48) catch null;
+        // The names from the password database; AccountsService's full
+        // name replaces it when the page is shown.
+        if (c.getpwuid(p.uid)) |pw| {
+            p.login = gpa.dupe(u8, std.mem.span(pw.*.pw_name)) catch &.{};
+            const gecos: []const u8 = if (pw.*.pw_gecos != null) std.mem.span(pw.*.pw_gecos) else "";
+            p.full = gpa.dupe(u8, gecos[0 .. std.mem.indexOfScalar(u8, gecos, ',') orelse gecos.len]) catch &.{};
+        }
+        return p;
+    }
+
+    /// Follows a change to the desktop's font.
+    pub fn setFonts(p: *Page, app: *App) void {
+        for ([_]*ui.TextField{ &p.name, &p.current, &p.new, &p.confirm }) |t| t.setFont(app.ui.theme.fonts.normal);
+        if (p.initial_font) |f| f.release();
+        p.initial_font = app.ui.theme.fonts.boldOfSize(48) catch null;
+    }
+
+    /// Reads the account and the pictures, once, when the page is first
+    /// painted, so the window opens without waiting for them.
+    fn load(p: *Page, app: *App) void {
+        p.loaded = true;
+        var icon: ?[]u8 = null;
+        defer if (icon) |s| gpa.free(s);
+        if (accounts.lookup(p.uid)) |found| {
+            const u = found;
+            p.service = true;
+            if (u.real_name.len > 0) {
+                gpa.free(p.full);
+                p.full = u.real_name;
+            } else gpa.free(u.real_name);
+            icon = u.icon_file;
+        }
+        p.name.setText(gpa, p.full) catch {};
+        p.loadPicture(icon);
+        p.loadFaces(app);
+    }
+
+    /// The picture as the login screen finds it: AccountsService's, else
+    /// ~/.face, else ~/.face.icon.
+    fn loadPicture(p: *Page, icon: ?[]const u8) void {
+        if (p.picture) |img| img.release();
+        p.picture = null;
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const icon_z = if (icon) |s| std.fmt.bufPrintSentinel(&buf, "{s}", .{s}, 0) catch "" else "";
+        const icon_dot = std.fmt.allocPrintSentinel(gpa, "{s}.icon", .{p.face_path}, 0) catch return;
+        defer gpa.free(icon_dot);
+        for ([_][:0]const u8{ icon_z, p.face_path, icon_dot }) |path| {
+            if (path.len == 0 or c.access(path.ptr, c.R_OK) != 0) continue;
+            p.picture = scaled(path, 2 * tile_side) catch continue;
+            return;
+        }
+    }
+
+    /// The stock pictures: WayStep's, where this was built to install
+    /// them and in $XDG_DATA_DIRS.
+    fn loadFaces(p: *Page, app: *App) void {
+        var dirs = app.store.systemDataDirs(gpa, "pixmaps/faces/waystep");
+        defer {
+            for (dirs.items) |d| gpa.free(d);
+            dirs.deinit(gpa);
+        }
+        if (std.fs.path.dirname(build_options.pkgdatadir)) |share| {
+            if (std.fs.path.join(gpa, &.{ share, "pixmaps/faces/waystep" })) |d| dirs.insert(gpa, 0, d) catch gpa.free(d) else |_| {}
+        }
+        const io = app.store.io;
+        var names: std.ArrayList([]u8) = .empty;
+        defer {
+            for (names.items) |n| gpa.free(n);
+            names.deinit(gpa);
+        }
+        for (dirs.items) |dir| {
+            var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch continue;
+            defer d.close(io);
+            var it = d.iterate();
+            while (it.next(io) catch null) |e| {
+                if (!std.ascii.endsWithIgnoreCase(e.name, ".png")) continue;
+                // The same picture in two places shows once.
+                const seen = for (names.items) |n| {
+                    if (std.mem.eql(u8, n, e.name)) break true;
+                } else false;
+                if (seen) continue;
+                const path = std.fs.path.joinZ(gpa, &.{ dir, e.name }) catch continue;
+                const img = scaled(path, 2 * face_in_cell) catch {
+                    gpa.free(path);
+                    continue;
+                };
+                names.append(gpa, gpa.dupe(u8, e.name) catch continue) catch {};
+                p.faces.append(gpa, .{ .path = path, .image = img }) catch {
+                    gpa.free(path);
+                    img.release();
+                };
+            }
+        }
+        std.mem.sort(Face, p.faces.items, {}, struct {
+            fn lt(_: void, a: Face, b: Face) bool {
+                return std.mem.lessThan(u8, a.path, b.path);
+            }
+        }.lt);
+    }
+
+    fn say(p: *Page, msg: []const u8, failed: bool) void {
+        p.status = msg;
+        p.failed = failed;
+    }
+
+    /// Makes `path` the user's picture: its middle square, at most
+    /// `face_side`, written to ~/.face where anyone can read it, as the
+    /// login screen must, and given to AccountsService.
+    fn setPicture(p: *Page, path: [:0]const u8) void {
+        writeFace(path, p.face_path) catch {
+            p.say("Could not use that picture.", true);
+            return;
+        };
+        p.publish(p.face_path);
+    }
+
+    /// Removes the picture, ~/.face and KDE's ~/.face.icon, so the login
+    /// screen shows the name's first letter.
+    fn removePicture(p: *Page) void {
+        const icon_dot = std.fmt.allocPrintSentinel(gpa, "{s}.icon", .{p.face_path}, 0) catch return;
+        defer gpa.free(icon_dot);
+        for ([_][:0]const u8{ p.face_path, icon_dot }) |path| {
+            if (c.unlink(path.ptr) != 0 and std.c._errno().* != @backingInt(std.c.E.NOENT)) {
+                p.say("Could not remove the picture.", true);
+                return;
+            }
+        }
+        p.list.selected = null;
+        p.publish("");
+    }
+
+    /// Gives AccountsService the picture (or none), and shows it.
+    fn publish(p: *Page, icon: [:0]const u8) void {
+        p.say("", false);
+        if (p.service and !accounts.set(p.uid, "SetIconFile", icon.ptr))
+            p.say("AccountsService did not take the picture; the login screen may show the old one.", true);
+        p.loadPicture(null);
+    }
+
+    fn saveName(p: *Page) void {
+        const typed = std.mem.trim(u8, p.name.text.items, " \t");
+        if (std.mem.eql(u8, typed, p.full)) return;
+        const z = gpa.dupeSentinel(u8, typed, 0) catch return;
+        defer gpa.free(z);
+        if (!accounts.set(p.uid, "SetRealName", z.ptr)) {
+            p.say("AccountsService did not change the name.", true);
+            return;
+        }
+        dbus.setString(&p.full, typed);
+        p.say("", false);
+    }
+
+    fn changePassword(p: *Page) void {
+        if (!p.change.start(p.current.text.items, p.new.text.items)) {
+            p.say("Could not run passwd.", true);
+            return;
+        }
+        p.say("Changing the password...", false);
+    }
+
+    /// A worker has finished: the file chooser has closed, or passwd.
+    pub fn wake(p: *Page) void {
+        if (p.chooser.take()) |result| {
+            var r = result;
+            defer {
+                for (r.paths.items) |path| gpa.free(path);
+                r.paths.deinit(gpa);
+            }
+            if (r.err) |e| p.say(e, true);
+            if (r.paths.items.len > 0) {
+                p.list.selected = null;
+                p.setPicture(r.paths.items[0]);
+            }
+        }
+        const outcome = p.change.take() orelse return;
+        switch (outcome) {
+            .changed => {
+                p.say("Your password was changed.", false);
+                for ([_]*ui.TextField{ &p.current, &p.new, &p.confirm }) |t| clear(t);
+            },
+            .wrong_password => {
+                p.say("The current password is wrong.", true);
+                clear(&p.current);
+            },
+            .rejected => |why| p.say(why, true),
+            .failed => |why| p.say(why, true),
+        }
+    }
+
+    pub fn pass(p: *Page, app: *App, area: Rect) !void {
+        const u = &app.ui;
+        if (!p.loaded and u.painting()) p.load(app);
+        const small = u.theme.small;
+        var l = try u.layout(area, .{ .spacing = .wide });
+
+        // The picture beside the stock ones, and the buttons below them.
+        const pic_group = try l.group(l.root, .{});
+        const pic_row = try l.row(pic_group, .{ .spacing = .wide });
+        const tile = try l.leaf(pic_row, .fixed(tile_side + 8), .fixed(tile_side + 8), .{ .@"align" = .start });
+        const pic_col = try l.column(pic_row, .{ .expand = true });
+        const grid = try l.leaf(pic_col, .{ .min = 3 * cell_side + 4 }, .fixed(3 * cell_side + 4), .{});
+        const buttons = try l.row(pic_col, .{ .spacing = .half });
+        const choose = try l.button(buttons, "Choose a Picture...", .{ .min_width = 112 });
+        const remove = try l.button(buttons, "Remove Picture", .{ .min_width = 112 });
+        const pic_hint = "The login screen shows this picture beside your name.";
+        const pic_hint_label = try l.wrapLabel(pic_group, pic_hint, .small, .{});
+
+        // The names.
+        const name_group = try l.group(l.root, .{});
+        const names = try l.form(name_group, .{});
+        const full_row = try l.formRow(names, "Full name");
+        const full_item = if (p.service) try l.field(full_row.row, .{ .expand = true }) else try l.label(full_row.row, p.shownName(), .normal, .{ .expand = true });
+        const login_row = try l.formRow(names, "Login name");
+        const login_label = try l.label(login_row.row, p.login, .normal, .{ .expand = true });
+        const name_hint = if (p.service)
+            "The login screen and the lock screen show your full name."
+        else
+            "Install AccountsService to change your full name here. Without it only an administrator can change it, with chfn.";
+        const name_hint_label = try l.wrapLabel(name_group, name_hint, .small, .{});
+
+        // The password.
+        const pw_group = try l.group(l.root, .{});
+        const pw_form = try l.form(pw_group, .{ .spacing = .half });
+        const pw_labels = [_][]const u8{ "Current password", "New password", "Confirm" };
+        var pw_rows: [3]ui.Layout.FormRow = undefined;
+        var pw_fields: [3]ui.Layout.Handle = undefined;
+        for (pw_labels, 0..) |name, i| {
+            pw_rows[i] = try l.formRow(pw_form, name);
+            pw_fields[i] = try l.field(pw_rows[i].row, .{ .expand = true });
+        }
+        const pw_foot = try l.row(pw_group, .{});
+        const mismatch = p.confirm.text.items.len > 0 and !std.mem.eql(u8, p.new.text.items, p.confirm.text.items);
+        const pw_hint = if (mismatch) "The new passwords do not match." else "Use the new password to log in and to unlock the screen.";
+        const pw_hint_label = try l.wrapLabel(pw_foot, pw_hint, .small, .{ .expand = true });
+        const change = try l.button(pw_foot, "Change Password", .{ .min_width = 120, .@"align" = .start });
+
+        // A note across the page's foot.
+        const note_label = try l.wrapLabel(l.root, p.status, .small, .{});
+        l.solve();
+
+        // Painted and handled.
+        u.frameBox(l.rect(pic_group), "Picture");
+        p.drawTile(u, l.rect(tile));
+        const res = u.grid(Id.of("ac-faces", 0), l.rect(grid), p.faces.items.len, &p.list, Ui.delegate(p, drawFace), .{ .cell_width = cell_side, .cell_height = cell_side });
+        if (res.clicked) if (p.list.selected) |i| p.setPicture(p.faces.items[i].path);
+        if (u.button(Id.of("ac-choose", 0), l.rect(choose), "Choose a Picture...", .{ .enabled = !p.chooser.busy })) {
+            p.say("", false);
+            _ = p.chooser.open(.picture);
+        }
+        if (u.button(Id.of("ac-remove", 0), l.rect(remove), "Remove Picture", .{ .enabled = p.picture != null })) p.removePicture();
+        u.label(l.rect(pic_hint_label), pic_hint, .{ .font = small, .wrap = true });
+
+        u.frameBox(l.rect(name_group), "Name");
+        u.label(l.rect(full_row.label), "Full name", .{});
+        if (p.service) {
+            const id = Id.of("ac-name", 0);
+            const r = try u.textField(id, &p.name, l.rect(full_item), .{ .placeholder = p.login });
+            // Saved when Return is pressed or the field loses the keyboard.
+            if (r == .submitted or (p.editing and !u.focused(id))) p.saveName();
+            p.editing = u.focused(id);
+        } else u.label(l.rect(full_item), p.shownName(), .{});
+        u.label(l.rect(login_row.label), "Login name", .{});
+        u.label(l.rect(login_label), p.login, .{ .color = u.theme.palette.dark_gray });
+        u.label(l.rect(name_hint_label), name_hint, .{ .font = small, .wrap = true });
+
+        u.frameBox(l.rect(pw_group), "Password");
+        const pw_targets = [_]*ui.TextField{ &p.current, &p.new, &p.confirm };
+        var submitted = false;
+        for (pw_labels, 0..) |name, i| {
+            u.label(l.rect(pw_rows[i].label), name, .{});
+            if (try u.textField(Id.of("ac-password", i), pw_targets[i], l.rect(pw_fields[i]), .{}) == .submitted) submitted = true;
+        }
+        u.label(l.rect(pw_hint_label), pw_hint, .{ .font = small, .wrap = true, .color = if (mismatch) error_color else null });
+        const ready = !p.change.busy and p.new.text.items.len > 0 and std.mem.eql(u8, p.new.text.items, p.confirm.text.items);
+        if (u.button(Id.of("ac-change", 0), l.rect(change), "Change Password", .{ .enabled = ready }) or (submitted and ready)) p.changePassword();
+
+        u.label(l.rect(note_label), p.status, .{ .font = small, .wrap = true, .color = if (p.failed) error_color else null });
+    }
+
+    fn shownName(p: *const Page) []const u8 {
+        return if (p.full.len > 0) p.full else "Not set";
+    }
+
+    /// The picture in a raised tile, as the login screen shows it; with
+    /// none, the name's first letter, as the login screen draws it.
+    fn drawTile(p: *Page, u: *Ui, r: Rect) void {
+        u.fill(r, u.theme.palette.gray);
+        u.relief(r, .raised);
+        const inner: Rect = .{ .x = r.x + 4, .y = r.y + 4, .w = r.w - 8, .h = r.h - 8 };
+        if (p.picture) |img| {
+            // Fitted inside, as the login screen fits one that is not square.
+            const big: i32 = @intCast(@max(img.width, img.height));
+            const w = @divTrunc(inner.w * @as(i32, @intCast(img.width)), big);
+            const h = @divTrunc(inner.h * @as(i32, @intCast(img.height)), big);
+            u.image(img, .{ .x = inner.x + @divTrunc(inner.w - w, 2), .y = inner.y + @divTrunc(inner.h - h, 2), .w = w, .h = h });
+            return;
+        }
+        const name = if (p.full.len > 0) p.full else p.login;
+        if (name.len == 0) return;
+        const n = std.unicode.utf8ByteSequenceLength(name[0]) catch 1;
+        var buf: [8]u8 = undefined;
+        const letter = std.ascii.upperString(&buf, name[0..@min(n, name.len)]);
+        const f = p.initial_font orelse u.theme.title;
+        const fh: i32 = @intCast(f.height);
+        u.text(f, inner.x + @divTrunc(inner.w - ui.textWidth(f, letter), 2), inner.y + @divTrunc(inner.h - fh, 2), u.theme.palette.dark_gray, letter);
+    }
+
+    fn drawFace(p: *Page, u: *Ui, cell: Ui.Row) void {
+        const r = cell.rect;
+        const img = p.faces.items[cell.index].image;
+        u.image(img, .{ .x = r.x + @divTrunc(r.w - face_in_cell, 2), .y = r.y + @divTrunc(r.h - face_in_cell, 2), .w = face_in_cell, .h = face_in_cell });
+    }
+};
+
+fn clear(t: *ui.TextField) void {
+    std.crypto.secureZero(u8, t.text.items);
+    t.setText(gpa, "") catch {};
+}
+
+/// `path` fitted inside `side` x `side`, or as it is when smaller.
+fn scaled(path: [:0]const u8, side: u32) !*raster.Image {
+    const img = try raster.loadImage(gpa, path, .{});
+    if (img.width <= side and img.height <= side) return img;
+    defer img.release();
+    const big = @max(img.width, img.height);
+    return raster.smoothScaleImage(img, @max(1, img.width * side / big), @max(1, img.height * side / big), .mitchell);
+}
+
+/// Writes the middle square of the picture at `src`, at most
+/// `face_side`, as a PNG at `dest` that anyone can read.
+fn writeFace(src: [:0]const u8, dest: [:0]const u8) !void {
+    const img = try raster.loadImage(gpa, src, .{});
+    defer img.release();
+    const side = @min(img.width, img.height);
+    const square = try raster.getSubImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side);
+    defer square.release();
+    const out = if (side > face_side) try raster.smoothScaleImage(square, face_side, face_side, .mitchell) else square.retain();
+    defer out.release();
+    try writePng(out, dest);
+    _ = c.chmod(dest.ptr, 0o644);
+}

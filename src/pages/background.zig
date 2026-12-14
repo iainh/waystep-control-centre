@@ -498,7 +498,7 @@ pub const Page = struct {
         if (r.err) |e| p.status = e;
         for (r.paths.items) |path| switch (p.chooser.mode) {
             .folder => p.addFolder(app, path),
-            .pictures => p.addPicture(app, path),
+            .pictures, .picture => p.addPicture(app, path),
         };
     }
 
