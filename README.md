@@ -45,4 +45,10 @@ WayStep. `WAYSTEP_PKGDATADIR` and `WAYSTEP_PKGCONFDIR` override both.
 Its icon, in `data/icons`, is drawn in the style of WayStep's own icons
 and installs into the hicolor theme at 64, 128 and 256 pixels.
 
-Licence: GPL-2.0-or-later, like WayStep, icon included. See `COPYING`.
+`data/avatars` holds thirteen account pictures in the same style: objects
+in greys with one amber detail, 512 pixels square on a transparent
+background, so the login screen's icon tile shows around them. They
+install into `share/pixmaps/faces/waystep`, a folder of their own beside
+other desktops' pictures.
+
+Licence: GPL-2.0-or-later, like WayStep, icon and account pictures included. See `COPYING`.
