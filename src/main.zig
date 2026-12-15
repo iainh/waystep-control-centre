@@ -29,6 +29,7 @@ const Account = @import("pages/account.zig").Page;
 const Sound = @import("pages/sound.zig").Page;
 const Bluetooth = @import("pages/bluetooth.zig").Page;
 const Network = @import("pages/network.zig").Page;
+const Power = @import("pages/power.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
@@ -44,7 +45,7 @@ const band_backs = [2]ui.Color{ .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 }, .{ .r = 0x
 const icon_size = 48;
 const min_cell_w = 96;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, account, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, apps };
 
 const sections = [_]struct { section: Section, title: []const u8, icon: []const u8 }{
     .{ .section = .displays, .title = "Displays", .icon = @embedFile("icons/displays.xpm") },
@@ -58,6 +59,7 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
     .{ .section = .sound, .title = "Sound", .icon = @embedFile("icons/sound.xpm") },
     .{ .section = .notifications, .title = "Notifications", .icon = @embedFile("icons/notifications.xpm") },
     .{ .section = .lock, .title = "Screen Lock", .icon = @embedFile("icons/lock.xpm") },
+    .{ .section = .power, .title = "Power", .icon = @embedFile("icons/power.xpm") },
     .{ .section = .account, .title = "Account", .icon = @embedFile("icons/account.xpm") },
     .{ .section = .apps, .title = "Default Apps", .icon = @embedFile("icons/apps.xpm") },
 };
@@ -66,7 +68,7 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
 /// desktop looks, the hardware, the connections, and the system.
 const bands = [_][]const Section{
     &.{ .appearance, .background, .fonts, .notifications, .lock },
-    &.{ .displays, .keyboard, .mouse, .sound },
+    &.{ .displays, .keyboard, .mouse, .sound, .power },
     &.{ .network, .bluetooth },
     &.{ .account, .apps },
 };
@@ -115,6 +117,7 @@ pub const App = struct {
     sound: Sound,
     notifications: NotificationsPage,
     lock: Lock,
+    power: Power,
     account: Account,
     /// GTK's settings, watched to follow a change to the font.
     gtk: toolkit.gtk_settings.Watcher,
@@ -217,6 +220,10 @@ pub const App = struct {
         app.leavePages();
         app.current = section;
         app.page_top = 0;
+        // The Power page reads the battery each second it shows; no
+        // other page counts down once it is left.
+        app.tick(section == .power);
+        if (section == .power) app.power.enter();
         if (app.fade != null) {
             var spec = std.mem.zeroes(c.struct_itimerspec);
             spec.it_value.tv_nsec = 16 * std.time.ns_per_ms;
@@ -462,6 +469,7 @@ pub const App = struct {
             .sound => try app.sound.pass(app, area),
             .notifications => try app.notifications.pass(app, area),
             .lock => try app.lock.pass(app, area),
+            .power => try app.power.pass(app, area),
             .account => try app.account.pass(app, area),
             .apps => try app.apps.pass(app, area),
         }
@@ -554,6 +562,7 @@ pub const App = struct {
         const app: *App = @ptrCast(@alignCast(ctx));
         client.drain(fd);
         app.displays.tick(app);
+        if (app.current == .power) app.power.tick();
         app.win.redraw();
     }
 };
@@ -593,11 +602,11 @@ pub fn fontConfig(store: *Store) ui.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|account|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|apps]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
         \\mouse and touchpad, network, Bluetooth, sound, notifications,
-        \\screen lock, your account and default applications.
+        \\screen lock, power, your account and default applications.
         \\
     , .{});
     return 1;
@@ -664,12 +673,15 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.sound = Sound.init(app);
     app.notifications = NotificationsPage.init(app);
     app.lock = Lock.init(app);
+    app.power = Power.init(app);
+    app.power.open(app);
     app.account = Account.init(app);
     // Laid out again, now the pages can say how wide they need to be.
     app.ready = true;
     try app.fitFonts();
     app.disp.watch(app.gtk.fd, app, App.onGtkSettings);
     app.disp.watch(app.timer_fd, app, App.onTick);
+    if (start == .power) app.tick(true);
     app.disp.watch(app.wake_fd, app, App.onWake);
     app.disp.watch(app.anim_fd, app, App.onAnim);
     app.disp.watch(app.network.bus.fd, app, App.onNetworkManager);
@@ -684,6 +696,7 @@ test {
     _ = @import("pages/fonts.zig");
     _ = @import("pages/apps.zig");
     _ = @import("pages/keyboard.zig");
+    _ = @import("pages/power.zig");
     _ = @import("bluez.zig");
     _ = @import("nm.zig");
     _ = @import("thumbs.zig");

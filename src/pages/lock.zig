@@ -18,7 +18,7 @@ const gpa = std.heap.c_allocator;
 
 /// A delay chosen from a list, in seconds, as GNOME offers them. A value
 /// set some other way shows as one more item.
-const Delays = struct {
+pub const Delays = struct {
     values: []const i32,
     names: []const []const u8,
     /// The value when it is not one of `values`.
@@ -26,7 +26,7 @@ const Delays = struct {
     other_name: [32]u8 = undefined,
     other_len: usize = 0,
 
-    fn index(d: *Delays, v: i32) usize {
+    pub fn index(d: *Delays, v: i32) usize {
         for (d.values, 0..) |x, i| if (x == v) {
             d.other = null;
             return i;
@@ -38,7 +38,7 @@ const Delays = struct {
     }
 
     /// The items for the pop-up, in `buf`.
-    fn items(d: *const Delays, buf: [][]const u8) [][]const u8 {
+    pub fn items(d: *const Delays, buf: [][]const u8) [][]const u8 {
         @memcpy(buf[0..d.names.len], d.names);
         if (d.other == null) return buf[0..d.names.len];
         buf[d.names.len] = d.other_name[0..d.other_len];
