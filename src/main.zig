@@ -124,6 +124,27 @@ pub const App = struct {
     /// Written by worker threads (thumbnails, the file chooser, the sound
     /// server) when they have something to show.
     wake_fd: i32,
+    /// The view a click asked for, shown once the input pass ends.
+    going: ??Section = null,
+    /// A change of view in progress, as System Preferences changes
+    /// panes: the old view fading out over the new one while the
+    /// window's height slides to the new one's.
+    fade: ?Fade = null,
+    /// Ticks each frame of the fade.
+    anim_fd: i32,
+    /// Scaled pictures for painting the old view before a fade.
+    cache: ui.Paint.ImageCache,
+
+    const fade_ns = 250 * std.time.ns_per_ms;
+
+    const Fade = struct {
+        /// The old view's last frame.
+        old: ui.Paint,
+        from_h: i32,
+        start: i128,
+        /// How much of the old view still shows.
+        alpha: f32 = 1,
+    };
 
     /// The area pages lay themselves out in, below the toolbar.
     pub fn pageArea(app: *const App) Rect {
@@ -154,6 +175,8 @@ pub const App = struct {
     /// Sizes the window for what it shows: a page at the page's height,
     /// the grid at the grid's, as System Preferences fits each pane.
     fn fitWindow(app: *App) void {
+        // A fade slides the height itself.
+        if (app.fade != null) return;
         app.win.resize(app.page_w, if (app.current == null) app.gridHeight() else app.height);
     }
 
@@ -173,13 +196,90 @@ pub const App = struct {
         return h;
     }
 
-    /// Opens a section's page, or the grid for none.
+    /// Opens a section's page, or the grid for none, once the input pass
+    /// that asked ends.
     fn show(app: *App, section: ?Section) void {
+        app.going = section;
+    }
+
+    /// Changes the view, fading from the old one unless WayStep's
+    /// DisableAnimations is set.
+    fn switchTo(app: *App, section: ?Section) void {
         if (app.current == section) return;
+        app.endFade();
+        if (!app.store.readBool("DisableAnimations", false)) {
+            if (ui.Paint.init(gpa, @intCast(app.win.width), @intCast(app.win.height), app.win.scale(), &app.cache)) |p| {
+                app.fade = .{ .old = p, .from_h = app.win.height, .start = now() };
+                const old = &app.fade.?.old;
+                old.flush(paint(app, old));
+            } else |_| {}
+        }
         app.leavePages();
         app.current = section;
         app.page_top = 0;
+        if (app.fade != null) {
+            var spec = std.mem.zeroes(c.struct_itimerspec);
+            spec.it_value.tv_nsec = 16 * std.time.ns_per_ms;
+            spec.it_interval.tv_nsec = 16 * std.time.ns_per_ms;
+            _ = c.timerfd_settime(app.anim_fd, 0, &spec, null);
+        }
         app.fitWindow();
+        app.redraw();
+    }
+
+    fn endFade(app: *App) void {
+        var f = app.fade orelse return;
+        f.old.deinit();
+        app.fade = null;
+        const off = std.mem.zeroes(c.struct_itimerspec);
+        _ = c.timerfd_settime(app.anim_fd, 0, &off, null);
+        app.fitWindow();
+    }
+
+    fn now() i128 {
+        var ts: c.struct_timespec = undefined;
+        _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+        return @as(i128, ts.tv_sec) * std.time.ns_per_s + ts.tv_nsec;
+    }
+
+    /// A frame of the fade: eased in and out, the window's height
+    /// following.
+    fn onAnim(ctx: *anyopaque, fd: i32) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        client.drain(fd);
+        const f = if (app.fade) |*f| f else return;
+        const t: f32 = @floatCast(@min(1.0, @as(f64, @floatFromInt(now() - f.start)) / fade_ns));
+        if (t >= 1) {
+            app.endFade();
+        } else {
+            const e = t * t * (3 - 2 * t);
+            f.alpha = 1 - e;
+            const to: f32 = @floatFromInt(if (app.current == null) app.gridHeight() else app.height);
+            const from: f32 = @floatFromInt(f.from_h);
+            app.win.resize(app.page_w, @intFromFloat(@round(from + (to - from) * e)));
+        }
+        app.redraw();
+    }
+
+    /// Blends the old view's frame over the finished new one, `alpha`
+    /// of it, where they meet: the same width, top-aligned.
+    fn blendOld(p: *ui.Paint, old: *const ui.Paint, alpha: f32) void {
+        if (p.scale != old.scale or p.deviceWidth() != old.deviceWidth()) return;
+        const dst = if (p.scale == 1) p.pixels else p.device;
+        const src = if (old.scale == 1) old.pixels else old.device;
+        const n = @min(dst.len, src.len);
+        const k: u16 = @intFromFloat(@round(alpha * 256));
+        const V = 32;
+        const kv: @Vector(V, u16) = @splat(k);
+        const ikv: @Vector(V, u16) = @splat(256 - k);
+        var i: usize = 0;
+        while (i + V <= n) : (i += V) {
+            const d: @Vector(V, u16) = @as(@Vector(V, u8), dst[i..][0..V].*);
+            const s: @Vector(V, u16) = @as(@Vector(V, u8), src[i..][0..V].*);
+            const out: @Vector(V, u8) = @truncate((d * ikv + s * kv) >> @splat(8));
+            dst[i..][0..V].* = out;
+        }
+        while (i < n) : (i += 1) dst[i] = @truncate((@as(u16, dst[i]) * (256 - k) + @as(u16, src[i]) * k) >> 8);
     }
 
     /// The narrowest any page can be laid out without squeezing its
@@ -345,6 +445,8 @@ pub const App = struct {
             }
             y += band_h + 1;
         }
+        // Below the grid while the window shrinks to it.
+        u.fill(.{ .y = y, .w = app.page_w, .h = app.win.height - y }, pal.gray);
     }
 
     fn passPage(app: *App, section: Section, area: Rect) !void {
@@ -385,7 +487,9 @@ pub const App = struct {
 
     fn overlay(ctx: *anyopaque, p: *ui.Paint) ?ui.Rect {
         const app: *App = @ptrCast(@alignCast(ctx));
-        return app.ui.overlay(p.surface());
+        const r = app.ui.overlay(p.surface());
+        if (app.fade) |*f| blendOld(p, &f.old, f.alpha);
+        return r;
     }
 
     fn input(ctx: *anyopaque, ev: client.Input) void {
@@ -411,6 +515,10 @@ pub const App = struct {
         u.end();
         if (u.changed or e != .motion) app.win.redraw();
         u.changed = false;
+        if (app.going) |g| {
+            app.going = null;
+            app.switchTo(g);
+        }
     }
 
     fn onClose(ctx: *anyopaque) void {
@@ -531,6 +639,10 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.page_h = 0;
     app.page_top = 0;
     app.wake_fd = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);
+    app.anim_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
+    app.going = null;
+    app.fade = null;
+    app.cache = .{ .gpa = gpa };
     app.disp = try client.Display.connect();
     app.win = try app.disp.window(.{ .ctx = app, .paint = App.paint, .overlay = App.overlay, .ui = &app.ui, .input = App.input, .close = App.onClose }, "WayStep Control Centre", "waystep-control-centre", base_page_w, base_height);
     // Its size follows its contents: the compositor does not resize it.
@@ -559,6 +671,7 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.disp.watch(app.gtk.fd, app, App.onGtkSettings);
     app.disp.watch(app.timer_fd, app, App.onTick);
     app.disp.watch(app.wake_fd, app, App.onWake);
+    app.disp.watch(app.anim_fd, app, App.onAnim);
     app.disp.watch(app.network.bus.fd, app, App.onNetworkManager);
     app.disp.watch(app.bluetooth.bus.fd, app, App.onBluez);
     app.disp.run();

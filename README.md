@@ -5,7 +5,9 @@ with WayStep's toolkit: its port of Window Maker's WINGs, in a look
 borrowed from Haiku. Its layout follows the classic macOS System
 Preferences: it opens on a grid of the sections' icons, in bands by kind,
 and clicking one shows its page, with a Back button above it to return to
-the grid. Changes apply as they are made.
+the grid. Each change of view fades across while the window's height
+slides to fit, unless WayStep's `DisableAnimations` is set. Changes apply
+as they are made.
 
 | Section | What it sets |
 | --- | --- |
