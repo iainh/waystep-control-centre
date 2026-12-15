@@ -171,7 +171,12 @@ pub const Page = struct {
         } else null;
 
         // The power mode.
-        const mode_hint = if (p.power.ppd == null) "Install power-profiles-daemon to choose between saving power and performance." else "Power Saver lowers performance and dims the screen to make the battery last longer; Performance is faster but uses more power.";
+        const mode_hint = if (p.power.ppd == null)
+            "Install power-profiles-daemon to choose between saving power and performance."
+        else if (p.power.offered[0])
+            "Power Saver lowers performance and dims the screen to make the battery last longer; Performance is faster but uses more power."
+        else
+            "Power Saver lowers performance and dims the screen to make the battery last longer.";
         const mode_group = try l.group(l.root, .{});
         var mode_pop: ?ui.Layout.Handle = null;
         var mode_label: ui.Layout.Handle = undefined;
