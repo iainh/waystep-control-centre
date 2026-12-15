@@ -2,8 +2,10 @@
 
 `waystep-control-centre` changes WayStep's settings in one window, drawn
 with WayStep's toolkit: its port of Window Maker's WINGs, in a look
-borrowed from Haiku. Its layout follows GNOME Settings and macOS System
-Settings, with sections in a sidebar and changes applied as they are made.
+borrowed from Haiku. Its layout follows the classic macOS System
+Preferences: it opens on a grid of the sections' icons, in bands by kind,
+and clicking one shows its page, with a Back button above it to return to
+the grid. Changes apply as they are made.
 
 | Section | What it sets |
 | --- | --- |

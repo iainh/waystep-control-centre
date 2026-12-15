@@ -1,8 +1,9 @@
 //! waystep-control-centre: WayStep's settings in one window, in the manner
 //! of Window Maker's WPrefs drawn with WayStep's WINGs, and laid out like
-//! GNOME Settings and macOS System Settings: sections in a sidebar, one
-//! page at a time. Changes apply as they are made, written to the same
-//! defaults domains WayStep's tools write.
+//! the classic macOS System Preferences: the sections as a grid of icons,
+//! and a click opens one page, with a back button above it to return to
+//! the grid. Changes apply as they are made, written to the same defaults
+//! domains WayStep's tools write.
 
 const std = @import("std");
 const c = @import("c");
@@ -31,28 +32,27 @@ const Network = @import("pages/network.zig").Page;
 
 const gpa = std.heap.c_allocator;
 
-/// The window's size at WINGs' default font: the sidebar at its
-/// narrowest, and the page beside it, which keeps its width.
-const base_width = 760;
+/// The window's size at WINGs' default font, showing a page; the page
+/// keeps its width.
+const base_page_w = 592;
 const base_height = 696;
-const min_sidebar_w = 168;
-const base_page_w = base_width - min_sidebar_w;
-const sidebar_back: ui.Color = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc };
-const min_row_h = 52;
-/// The section icons' size, and where the titles start in a row.
+const toolbar_back: ui.Color = .{ .r = 0xcc, .g = 0xcc, .b = 0xcc };
+/// The grid's bands of sections alternate these shades, as System
+/// Preferences' rows do.
+const band_backs = [2]ui.Color{ .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 }, .{ .r = 0xd8, .g = 0xd8, .b = 0xd8 } };
+/// The section icons' size, and the narrowest a grid cell may be.
 const icon_size = 48;
-const title_x = 64;
+const min_cell_w = 96;
 
 const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, account, apps };
 
-/// `short` names a section in the sidebar when its title is too wide.
-const sections = [_]struct { section: Section, title: []const u8, icon: []const u8, short: ?[]const u8 = null }{
+const sections = [_]struct { section: Section, title: []const u8, icon: []const u8 }{
     .{ .section = .displays, .title = "Displays", .icon = @embedFile("icons/displays.xpm") },
     .{ .section = .background, .title = "Background", .icon = @embedFile("icons/background.xpm") },
     .{ .section = .appearance, .title = "Appearance", .icon = @embedFile("icons/appearance.xpm") },
     .{ .section = .fonts, .title = "Fonts", .icon = @embedFile("icons/fonts.xpm") },
     .{ .section = .keyboard, .title = "Keyboard", .icon = @embedFile("icons/keyboard.xpm") },
-    .{ .section = .mouse, .title = "Mouse & Touchpad", .icon = @embedFile("icons/mouse.xpm"), .short = "Mouse" },
+    .{ .section = .mouse, .title = "Mouse & Touchpad", .icon = @embedFile("icons/mouse.xpm") },
     .{ .section = .network, .title = "Network", .icon = @embedFile("icons/network.xpm") },
     .{ .section = .bluetooth, .title = "Bluetooth", .icon = @embedFile("icons/bluetooth.xpm") },
     .{ .section = .sound, .title = "Sound", .icon = @embedFile("icons/sound.xpm") },
@@ -62,29 +62,45 @@ const sections = [_]struct { section: Section, title: []const u8, icon: []const 
     .{ .section = .apps, .title = "Default Apps", .icon = @embedFile("icons/apps.xpm") },
 };
 
+/// The grid's bands, as System Preferences groups its icons: how the
+/// desktop looks, the hardware, the connections, and the system.
+const bands = [_][]const Section{
+    &.{ .appearance, .background, .fonts, .notifications, .lock },
+    &.{ .displays, .keyboard, .mouse, .sound },
+    &.{ .network, .bluetooth },
+    &.{ .account, .apps },
+};
+
+fn bandOf(section: Section) usize {
+    for (bands, 0..) |b, i| if (std.mem.indexOfScalar(Section, b, section) != null) return i;
+    unreachable;
+}
+
 pub const App = struct {
     disp: *client.Display,
     win: *client.Surface,
     ui: Ui,
     store: Store,
     lib: *toolkit.font.Library,
-    current: Section = .displays,
-    /// The sidebar's width and its rows' height, measured from the
-    /// font (see `layout`), and the window's size that follows.
-    sidebar_w: i32 = min_sidebar_w,
-    row_h: i32 = min_row_h,
-    width: i32 = base_width,
-    height: i32 = base_height,
-    /// The page's width beside the sidebar: as at WINGs' default font,
-    /// or wider for a page that needs more at a larger one.
+    /// The page shown, or none for the grid of all the sections.
+    current: ?Section = null,
+    /// The toolbar's height and the grid cells' size, measured from the
+    /// font (see `layout`).
+    toolbar_h: i32 = 44,
+    cell_w: i32 = min_cell_w,
+    cell_h: i32 = 96,
+    /// The window's size: the page's width, as at WINGs' default font
+    /// or wider for a page that needs more at a larger one, and its
+    /// height showing a page.
     page_w: i32 = base_page_w,
+    height: i32 = base_height,
     /// The pages exist, so they can be measured.
     ready: bool = false,
     /// How tall the current page needs to be, measured before each
     /// paint, and how far it is scrolled when the window is shorter.
     page_h: i32 = 0,
     page_top: usize = 0,
-    /// Each section's icon on the sidebar's gray and on a selected row's
+    /// Each section's icon on its band's gray and on a pressed cell's
     /// highlight.
     icons: [sections.len][2]*raster.Image,
     displays: Displays,
@@ -109,28 +125,61 @@ pub const App = struct {
     /// server) when they have something to show.
     wake_fd: i32,
 
-    /// The area pages lay themselves out in, below the page title.
+    /// The area pages lay themselves out in, below the toolbar.
     pub fn pageArea(app: *const App) Rect {
-        return .{ .x = app.sidebar_w + 20, .y = 56, .w = app.page_w - 40, .h = app.height - 56 - 16 };
+        const top = app.toolbar_h + 12;
+        return .{ .x = 20, .y = top, .w = app.page_w - 40, .h = app.height - top - 16 };
     }
 
-    /// Sizes the sidebar from its titles in the bold font, as GTK and Qt
-    /// size a list from its rows: wide enough for the widest title beside
-    /// its icon, and rows tall enough for the icon or the title. The page
-    /// keeps its width unless one of the pages needs more, so the window
-    /// grows with the sidebar and the widest page.
+    /// Sizes the toolbar for its button, and the grid's cells for their
+    /// titles in the system font: wide enough for the widest word, and
+    /// tall enough for the icon and two lines. The page keeps its width
+    /// unless one of the pages needs more.
     fn layout(app: *App) void {
-        const f = app.ui.theme.fonts.bold;
+        const f = app.ui.theme.fonts.normal;
         var widest: i32 = 0;
-        for (sections) |s| widest = @max(widest, ui.textWidth(f, s.short orelse s.title));
-        // Row inset 8, title at 64 in the row, 10 after the title, and
-        // the row ends 10 before the sidebar's edge.
-        app.sidebar_w = @max(min_sidebar_w, 8 + title_x + widest + 10 + 10);
-        app.row_h = @max(min_row_h, @as(i32, @intCast(f.height)) + 12);
+        for (sections) |s| {
+            var words = std.mem.tokenizeScalar(u8, s.title, ' ');
+            while (words.next()) |w| widest = @max(widest, ui.textWidth(f, w));
+        }
+        app.toolbar_h = @max(44, app.ui.theme.metrics.button_height + 16);
+        app.cell_w = @max(min_cell_w, widest + 16);
+        app.cell_h = 8 + icon_size + 6 + 2 * @as(i32, @intCast(f.height)) + 8;
         app.page_w = @max(base_page_w, app.widestPage() + 40);
-        app.width = app.sidebar_w + app.page_w;
-        app.height = @max(base_height, 12 + @as(i32, @intCast(sections.len)) * (app.row_h + 4) + 8);
-        app.win.resize(app.width, app.height);
+        app.height = base_height;
+        // The zoom is fitted to the screen at the page's size, the larger.
+        app.win.resize(app.page_w, app.height);
+    }
+
+    /// Sizes the window for what it shows: a page at the page's height,
+    /// the grid at the grid's, as System Preferences fits each pane.
+    fn fitWindow(app: *App) void {
+        app.win.resize(app.page_w, if (app.current == null) app.gridHeight() else app.height);
+    }
+
+    /// How many cells fit across a band.
+    fn gridColumns(app: *const App) usize {
+        return @intCast(@max(1, @divTrunc(app.page_w - 2 * 12, app.cell_w)));
+    }
+
+    fn bandHeight(app: *const App, band: []const Section) i32 {
+        const rows: i32 = @intCast(std.math.divCeil(usize, band.len, app.gridColumns()) catch 1);
+        return 8 + rows * app.cell_h + 8;
+    }
+
+    fn gridHeight(app: *const App) i32 {
+        var h = app.toolbar_h;
+        for (bands) |b| h += app.bandHeight(b) + 1;
+        return h;
+    }
+
+    /// Opens a section's page, or the grid for none.
+    fn show(app: *App, section: ?Section) void {
+        if (app.current == section) return;
+        app.leavePages();
+        app.current = section;
+        app.page_top = 0;
+        app.fitWindow();
     }
 
     /// The narrowest any page can be laid out without squeezing its
@@ -149,8 +198,9 @@ pub const App = struct {
     }
 
     fn measurePage(app: *App, area: Rect) i32 {
+        const section = app.current orelse return 0;
         app.ui.beginMeasure();
-        app.passPage(app.current, area) catch {};
+        app.passPage(section, area) catch {};
         app.ui.end();
         return app.ui.measured.height.min;
     }
@@ -183,6 +233,7 @@ pub const App = struct {
             try app.ui.theme.setFonts(app.lib, cfg.atZoom(z));
             app.layout();
         }
+        app.fitWindow();
         app.disp.setZoom(z);
     }
 
@@ -224,38 +275,76 @@ pub const App = struct {
 
     fn pass(app: *App) !void {
         const u = &app.ui;
-        // The sidebar, a shade darker than the page.
-        const sidebar_w = app.sidebar_w;
-        const row_h = app.row_h;
-        const height = app.height;
-        u.fill(.{ .w = sidebar_w, .h = height }, sidebar_back);
-        u.fill(.{ .x = sidebar_w, .w = app.width - sidebar_w, .h = height }, u.theme.palette.gray);
-        u.fill(.{ .x = sidebar_w - 2, .w = 1, .h = height }, u.theme.palette.shade);
-        u.fill(.{ .x = sidebar_w - 1, .w = 1, .h = height }, u.theme.palette.white);
-        for (sections, 0..) |s, i| {
-            const r: Rect = .{ .x = 8, .y = 12 + @as(i32, @intCast(i)) * (row_h + 4), .w = sidebar_w - 18, .h = row_h };
-            const sel = app.current == s.section;
-            if (u.pressIn(Id.of("section", i), r) != null and !sel) {
-                app.current = s.section;
-                app.leavePages();
-                app.page_top = 0;
-            }
-            _ = u.released(Id.of("section", i));
-            if (sel) {
-                u.fill(r, u.theme.palette.selection);
-                if (u.painting()) u.canvas().outline(r, u.theme.palette.selection_edge);
-            }
-            u.image(app.icons[i][@intFromBool(sel)], .{ .x = r.x + 8, .y = r.y + @divTrunc(row_h - icon_size, 2), .w = icon_size, .h = icon_size });
-            const fh: i32 = @intCast(u.theme.fonts.bold.height);
-            u.text(u.theme.fonts.bold, r.x + title_x, r.y + @divTrunc(row_h - fh, 2), u.theme.palette.black, s.short orelse s.title);
+        const pal = &u.theme.palette;
+        const width = app.page_w;
+        // The toolbar: the back button, and the page's title in the middle.
+        const tb_h = app.toolbar_h;
+        u.fill(.{ .w = width, .h = tb_h - 1 }, toolbar_back);
+        u.fill(.{ .y = tb_h - 1, .w = width, .h = 1 }, pal.dark_gray);
+        const f = u.theme.fonts.normal;
+        const bh = u.theme.metrics.button_height;
+        const back_label = "Back";
+        const arrow_w = 10;
+        const back: Rect = .{ .x = 12, .y = @divTrunc(tb_h - bh, 2), .w = 14 + arrow_w + 6 + ui.textWidth(f, back_label) + 14, .h = bh };
+        const on_page = app.current != null;
+        if (u.button(Id.of("back", 0), back, "", .{ .enabled = on_page })) app.show(null);
+        if (u.painting()) {
+            const col = if (on_page) pal.black else pal.disabled;
+            const fh: i32 = @intCast(f.height);
+            const pushed: i32 = @intFromBool(u.active == Id.of("back", 0) and back.contains(u.pointer));
+            ui.look.arrow(u.canvas(), .{ .x = back.x + 14 + pushed, .y = back.y + pushed, .w = arrow_w, .h = back.h }, .left, arrow_w, col);
+            u.text(f, back.x + 14 + arrow_w + 6 + pushed, back.y + @divTrunc(bh - fh, 2) + pushed, col, back_label);
         }
-        // The page.
-        const title = sections[@backingInt(app.current)].title;
-        u.text(u.theme.title, sidebar_w + 20, 16, u.theme.palette.black, title);
+        const title = if (app.current) |s| sections[@backingInt(s)].title else "Control Centre";
+        const tf = u.theme.title;
+        const th: i32 = @intCast(tf.height);
+        u.text(tf, @divTrunc(width - ui.textWidth(tf, title), 2), @divTrunc(tb_h - th, 2), pal.black, title);
+
+        const section = app.current orelse return app.passGrid();
+        u.fill(.{ .y = tb_h, .w = width, .h = app.height - tb_h }, pal.gray);
         // The page, scrolling when the window is too short for it.
         const s = u.beginScroll(Id.of("page", 0), app.pageArea(), app.page_h, &app.page_top);
         defer u.endScroll(s);
-        try app.passPage(app.current, s.content);
+        try app.passPage(section, s.content);
+    }
+
+    /// The sections as icons with their titles beneath, in bands of
+    /// alternating gray; a click on one opens its page.
+    fn passGrid(app: *App) void {
+        const u = &app.ui;
+        const pal = &u.theme.palette;
+        const f = u.theme.fonts.normal;
+        const cols = app.gridColumns();
+        const cell_w = @divTrunc(app.page_w - 2 * 12, @as(i32, @intCast(cols)));
+        var y = app.toolbar_h;
+        for (bands, 0..) |band, b| {
+            const band_h = app.bandHeight(band);
+            u.fill(.{ .y = y, .w = app.page_w, .h = band_h }, band_backs[b % 2]);
+            u.fill(.{ .y = y + band_h, .w = app.page_w, .h = 1 }, pal.shade);
+            for (band, 0..) |section, n| {
+                const i = @backingInt(section);
+                const r: Rect = .{
+                    .x = 12 + @as(i32, @intCast(n % cols)) * cell_w,
+                    .y = y + 8 + @as(i32, @intCast(n / cols)) * app.cell_h,
+                    .w = cell_w,
+                    .h = app.cell_h,
+                };
+                const id = Id.of("section", i);
+                _ = u.pressIn(id, r);
+                if (u.dragging(id)) u.changed = true;
+                const held = u.active == id and r.contains(u.pointer);
+                if (u.released(id) and r.contains(u.pointer)) app.show(section);
+                const icon: Rect = .{ .x = r.x + @divTrunc(cell_w - icon_size, 2), .y = r.y + 8, .w = icon_size, .h = icon_size };
+                if (held) {
+                    const hi = icon.inset(-4);
+                    u.fill(hi, pal.selection);
+                    if (u.painting()) u.canvas().outline(hi, pal.selection_edge);
+                }
+                u.image(app.icons[i][@intFromBool(held)], icon);
+                if (u.painting()) ui.paintText(u.canvas(), f, r.x + 4, icon.y + icon_size + 6, cell_w - 8, .center, pal.black, true, sections[i].title);
+            }
+            y += band_h + 1;
+        }
     }
 
     fn passPage(app: *App, section: Section, area: Rect) !void {
@@ -408,7 +497,7 @@ fn usage() u8 {
 
 pub fn main(init: std.process.Init) u8 {
     const args = init.minimal.args.toSlice(init.arena.allocator()) catch return 1;
-    var start: Section = .displays;
+    var start: ?Section = null;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -426,7 +515,7 @@ pub fn main(init: std.process.Init) u8 {
     };
 }
 
-fn run(init: std.process.Init, start: Section) !u8 {
+fn run(init: std.process.Init, start: ?Section) !u8 {
     toolkit.proplist.setCaseSensitive(false);
     const app = try gpa.create(App);
     app.store = Store.init(gpa, init.io, init.environ_map);
@@ -434,7 +523,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
     app.gtk = .init(gpa, init.io, init.environ_map, app.store.home());
     app.current = start;
-    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, sidebar_back), try loadIcon(s.icon, ui.Palette.default.selection) };
+    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, band_backs[bandOf(s.section) % 2]), try loadIcon(s.icon, ui.Palette.default.selection) };
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
     app.ready = false;
@@ -443,7 +532,7 @@ fn run(init: std.process.Init, start: Section) !u8 {
     app.page_top = 0;
     app.wake_fd = c.eventfd(0, c.EFD_CLOEXEC | c.EFD_NONBLOCK);
     app.disp = try client.Display.connect();
-    app.win = try app.disp.window(.{ .ctx = app, .paint = App.paint, .overlay = App.overlay, .ui = &app.ui, .input = App.input, .close = App.onClose }, "WayStep Control Centre", "waystep-control-centre", base_width, base_height);
+    app.win = try app.disp.window(.{ .ctx = app, .paint = App.paint, .overlay = App.overlay, .ui = &app.ui, .input = App.input, .close = App.onClose }, "WayStep Control Centre", "waystep-control-centre", base_page_w, base_height);
     // Its size follows its contents: the compositor does not resize it.
     app.win.setFixed();
     // The first configure, with the screen's bounds the zoom must fit.
