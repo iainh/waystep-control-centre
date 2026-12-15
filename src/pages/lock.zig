@@ -1,6 +1,7 @@
 //! Screen Lock: when WayStep blanks and locks the screen, as GNOME's
 //! Screen Lock settings and KDE's Screen Locking page set it: how long
-//! without input before the screen goes blank, whether it then locks and
+//! without input before the screen goes blank, and whether it dims first
+//! (ScreenDim), whether it then locks and
 //! how soon, locking before the computer sleeps, and the locker WayStep
 //! runs (waystep-lock by default), with a warning when it is not installed.
 //! Lock Now asks logind to lock the session, as `loginctl lock-session`.
@@ -58,6 +59,7 @@ pub const Page = struct {
     lock_sel: usize = 0,
     lock: bool,
     on_suspend: bool,
+    dim: bool,
     command: ui.TextField,
     /// The locker field had the keyboard in the last pass.
     editing: bool = false,
@@ -69,6 +71,7 @@ pub const Page = struct {
         var p: Page = .{
             .lock = s.readBool("ScreenLock", true),
             .on_suspend = s.readBool("LockOnSuspend", true),
+            .dim = s.readBool("ScreenDim", true),
             .command = ui.TextField.init(app.ui.theme.fonts.normal, .{ .h = 22 }),
         };
         p.blank_sel = p.blank.index(s.readInt("ScreenBlankDelay", 300));
@@ -109,6 +112,8 @@ pub const Page = struct {
         const blank_pop = try l.popUp(blank_row, blank_items, .{ .min_width = 180 });
         const blank_hint = "without using the keyboard or mouse. Video players keep it on while they play.";
         const blank_hint_label = try l.wrapLabel(blank_group, blank_hint, .small, .{});
+        const dim_text = "Dim the screen before it blanks";
+        const dim_check = try l.wrapCheckBox(blank_group, dim_text, .{});
 
         // Locking: the delay in from the check box it depends on, its
         // pop-up level with the blanking's.
@@ -146,6 +151,8 @@ pub const Page = struct {
             p.blank_sel = p.blank.index(blank_values[p.blank_sel]);
         };
         u.label(l.rect(blank_hint_label), blank_hint, .{ .font = small, .wrap = true });
+        if (u.checkBox(Id.of("lk-dim", 0), l.rect(dim_check), dim_text, &p.dim))
+            p.saved(app.store.writeBool("ScreenDim", p.dim));
 
         u.frameBox(l.rect(lock_group), "Lock");
         if (u.checkBox(Id.of("lk-auto", 0), l.rect(auto), "Lock the screen automatically", &p.lock))

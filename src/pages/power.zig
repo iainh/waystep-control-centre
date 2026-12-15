@@ -6,7 +6,10 @@
 //! suspends without input, on battery and plugged in, and what the power
 //! button and closing the lid do, are WayStep's settings
 //! (SuspendOnBatteryDelay, SuspendOnACDelay, PowerButtonAction,
-//! LidCloseAction).
+//! LidCloseAction), as are the battery levels WayStep warns at, what it
+//! does when the battery is nearly empty and whether it turns on Power
+//! Saver while the battery is low (LowBatteryLevel, CriticalBatteryLevel,
+//! CriticalBatteryAction, PowerSaverOnLowBattery).
 
 const std = @import("std");
 const toolkit = @import("toolkit");
@@ -24,6 +27,13 @@ const suspend_names = [_][]const u8{ "5 minutes", "10 minutes", "15 minutes", "2
 const actions = [_][]const u8{ "Suspend", "Hibernate", "PowerOff", "Lock", "Nothing" };
 const action_names = [_][]const u8{ "Suspend", "Hibernate", "Shut down", "Lock the screen", "Do nothing" };
 const hibernate = 1;
+
+const low_values = [_]i32{ 5, 10, 15, 20, 25, 30 };
+const low_names = [_][]const u8{ "5%", "10%", "15%", "20%", "25%", "30%" };
+const critical_values = [_]i32{ 2, 3, 4, 5, 7, 10 };
+const critical_names = [_][]const u8{ "2%", "3%", "4%", "5%", "7%", "10%" };
+
+const low_hint = "WayStep warns when the battery falls to each level. When it is nearly empty, it waits a minute for the charger before it acts.";
 
 const profile_names = [_][]const u8{ "Performance", "Balanced", "Power Saver" };
 
@@ -63,6 +73,12 @@ pub const Page = struct {
     actions: Actions = .{},
     button_sel: usize = 0,
     lid_sel: usize = 0,
+    low: Delays = .{ .values = &low_values, .names = &low_names },
+    low_sel: usize = 0,
+    critical: Delays = .{ .values = &critical_values, .names = &critical_names },
+    critical_sel: usize = 0,
+    critical_action_sel: usize = 0,
+    saver_on_low: bool = true,
     /// Which of upower.profiles the pop-up lists, in its order.
     modes: [upower.profiles.len]usize = undefined,
     mode_names: [upower.profiles.len][]const u8 = undefined,
@@ -78,6 +94,9 @@ pub const Page = struct {
         var p: Page = .{};
         p.battery_sel = p.on_battery.index(s.readInt("SuspendOnBatteryDelay", 900));
         p.ac_sel = p.on_ac.index(s.readInt("SuspendOnACDelay", 0));
+        p.low_sel = p.low.index(s.readInt("LowBatteryLevel", 10));
+        p.critical_sel = p.critical.index(s.readInt("CriticalBatteryLevel", 5));
+        p.saver_on_low = s.readBool("PowerSaverOnLowBattery", true);
         return p;
     }
 
@@ -88,6 +107,7 @@ pub const Page = struct {
         const s = &app.store;
         p.button_sel = p.actions.item(s.readChoice("PowerButtonAction", &actions, 0));
         p.lid_sel = p.actions.item(s.readChoice("LidCloseAction", &actions, 0));
+        p.critical_action_sel = p.actions.item(s.readChoice("CriticalBatteryAction", &actions, 0));
         p.read();
     }
 
@@ -187,6 +207,8 @@ pub const Page = struct {
             mode_pop = try l.popUp(row, p.mode_names[0..p.modes_len], .{ .min_width = 180 });
         }
         const mode_hint_label = try l.wrapLabel(mode_group, mode_hint, .small, .{});
+        const saver_text = "Switch to Power Saver when the battery is low";
+        const saver_check = if (p.power.ppd != null and battery != null) try l.wrapCheckBox(mode_group, saver_text, .{}) else null;
 
         // Suspending without input.
         var bat_items_buf: [12][]const u8 = undefined;
@@ -204,8 +226,24 @@ pub const Page = struct {
         const suspend_hint = "without using the keyboard or mouse. Video players keep the computer awake while they play.";
         const suspend_hint_label = try l.wrapLabel(suspend_group, suspend_hint, .small, .{});
 
-        // The power button and the lid.
+        // The power button and the lid, and the battery running down.
         const action_items = p.actions.names[0..p.actions.len];
+        var low_items_buf: [8][]const u8 = undefined;
+        var critical_items_buf: [8][]const u8 = undefined;
+        const low_items = p.low.items(&low_items_buf);
+        const critical_items = p.critical.items(&critical_items_buf);
+        const low_battery = if (battery != null) blk: {
+            const g = try l.group(l.root, .{});
+            const form = try l.form(g, .{});
+            const low_row = try l.formRow(form, "Warn at");
+            const low_pop = try l.popUp(low_row.row, low_items, .{ .min_width = 180 });
+            const critical_row = try l.formRow(form, "Nearly empty at");
+            const critical_pop = try l.popUp(critical_row.row, critical_items, .{ .min_width = 180 });
+            const action_row = try l.formRow(form, "Then");
+            const action_pop = try l.popUp(action_row.row, action_items, .{ .min_width = 180 });
+            const hint = try l.wrapLabel(g, low_hint, .small, .{});
+            break :blk .{ .group = g, .low_row = low_row, .low_pop = low_pop, .critical_row = critical_row, .critical_pop = critical_pop, .action_row = action_row, .action_pop = action_pop, .hint = hint };
+        } else null;
         const buttons_group = try l.group(l.root, .{ .expand = true });
         const buttons_form = try l.form(buttons_group, .{});
         const button_row = try l.formRow(buttons_form, "Power button");
@@ -247,6 +285,8 @@ pub const Page = struct {
                 p.power.setProfile(p.modes[p.mode_sel]);
         }
         u.label(l.rect(mode_hint_label), mode_hint, .{ .font = small, .wrap = true });
+        if (saver_check) |h| if (u.checkBox(Id.of("pw-saver-low", 0), l.rect(h), saver_text, &p.saver_on_low))
+            p.saved(app.store.writeBool("PowerSaverOnLowBattery", p.saver_on_low));
 
         u.frameBox(l.rect(suspend_group), "Suspend Automatically");
         if (bat_row) |r| {
@@ -262,6 +302,24 @@ pub const Page = struct {
             p.ac_sel = p.on_ac.index(suspend_values[p.ac_sel]);
         };
         u.label(l.rect(suspend_hint_label), suspend_hint, .{ .font = small, .wrap = true });
+
+        if (low_battery) |lb| {
+            u.frameBox(l.rect(lb.group), "Low Battery");
+            u.label(l.rect(lb.low_row.label), "Warn at", .{});
+            if (try u.popUp(Id.of("pw-low", 0), l.rect(lb.low_pop), &p.low_sel, .{ .items = low_items })) if (p.low_sel < low_values.len) {
+                p.saved(app.store.writeInt("LowBatteryLevel", low_values[p.low_sel]));
+                p.low_sel = p.low.index(low_values[p.low_sel]);
+            };
+            u.label(l.rect(lb.critical_row.label), "Nearly empty at", .{});
+            if (try u.popUp(Id.of("pw-critical", 0), l.rect(lb.critical_pop), &p.critical_sel, .{ .items = critical_items })) if (p.critical_sel < critical_values.len) {
+                p.saved(app.store.writeInt("CriticalBatteryLevel", critical_values[p.critical_sel]));
+                p.critical_sel = p.critical.index(critical_values[p.critical_sel]);
+            };
+            u.label(l.rect(lb.action_row.label), "Then", .{});
+            if (try u.popUp(Id.of("pw-critical-action", 0), l.rect(lb.action_pop), &p.critical_action_sel, .{ .items = action_items }))
+                p.saved(app.store.write("CriticalBatteryAction", actions[p.actions.shown[p.critical_action_sel]]));
+            u.label(l.rect(lb.hint), low_hint, .{ .font = small, .wrap = true });
+        }
 
         u.frameBox(l.rect(buttons_group), "Buttons");
         u.label(l.rect(button_row.label), "Power button", .{});
