@@ -14,7 +14,7 @@ const Ui = ui.Context;
 const Rect = ui.Rect;
 const App = @import("../main.zig").App;
 const thumbs_mod = @import("../thumbs.zig");
-const Thumbs = thumbs_mod.Thumbs;
+const Thumbs = @import("toolkit").raster.thumbnails.Thumbs;
 const Chooser = @import("../portal.zig").Chooser;
 const Renderer = @import("../preview.zig").Renderer;
 
@@ -210,7 +210,7 @@ pub const Page = struct {
 
     pub fn init(app: *App) Page {
         const thumbs = gpa.create(Thumbs) catch @panic("out of memory");
-        thumbs.init(app.wake_fd, thumbs_mod.cacheDir(app.store.env, app.store.home()));
+        thumbs.init(app.wake_fd, app.store.env, app.store.home(), .{ .size = .x_large, .finish = thumbs_mod.tile });
         const renderer = gpa.create(Renderer) catch @panic("out of memory");
         renderer.init(app.wake_fd);
         var p: Page = .{
@@ -786,7 +786,7 @@ pub const Page = struct {
         const selected = row.selected;
         const e = p.images.items[p.shown.items[i]];
         const tr: Rect = .{ .x = r.x + @divTrunc(r.w - thumb_w, 2), .y = r.y + 4, .w = thumb_w, .h = thumb_h };
-        if (p.thumbs.get(e.path)) |img| u.image(img, tr) else u.fill(tr, if (p.thumbs.failed(e.path)) u.theme.palette.black else u.theme.palette.dark_gray);
+        if (p.thumbs.get(e.path, null)) |img| u.image(img, tr) else u.fill(tr, if (p.thumbs.failed(e.path)) u.theme.palette.black else u.theme.palette.dark_gray);
         u.relief(.{ .x = tr.x - 1, .y = tr.y - 1, .w = tr.w + 2, .h = tr.h + 2 }, .sunken);
         var buf: [256]u8 = undefined;
         const name = ui.fit(u.theme.small, e.name, r.w - 8, &buf);
