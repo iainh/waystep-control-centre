@@ -1,14 +1,8 @@
 const std = @import("std");
+const wstk_build = @import("wstk");
 
-/// Libraries the control centre links (pkg-config), with the headers of the
-/// "c" module it shares with wstk, which links its own.
+/// Libraries the control centre links (pkg-config) beyond wstk's.
 const system_libs = [_][]const u8{
-    "wayland-client",
-    "xkbcommon",
-    "freetype2",
-    "fontconfig",
-    "libpng",
-    "libjpeg",
     "dbus-1",
     "libpulse",
 };
@@ -30,31 +24,10 @@ pub fn build(b: *std.Build) void {
     const pkgdatadir = b.pathJoin(&.{ datadir, "waystep" });
     const pkgconfdir = b.pathJoin(&.{ sysconfdir, "waystep" });
 
-    // Client protocol headers and glue code.
-    const protocols_dir = b.run(&.{ "pkg-config", "--variable=pkgdatadir", "wayland-protocols" });
-    const wp = std.mem.trimEnd(u8, protocols_dir, "\n");
-    const proto_dir = b.addWriteFiles();
-    const protocols = [_]struct { std.Build.LazyPath, []const u8 }{
-        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "stable/xdg-shell/xdg-shell.xml" }) }, "xdg-shell" },
-        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" }) }, "xdg-decoration-unstable-v1" },
-        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "stable/viewporter/viewporter.xml" }) }, "viewporter" },
-        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/fractional-scale/fractional-scale-v1.xml" }) }, "fractional-scale-v1" },
-        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/cursor-shape/cursor-shape-v1.xml" }) }, "cursor-shape-v1" },
-        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "staging/xdg-activation/xdg-activation-v1.xml" }) }, "xdg-activation-v1" },
-        // cursor-shape's glue code refers to the tablet tool interface.
-        .{ .{ .cwd_relative = b.pathJoin(&.{ wp, "stable/tablet/tablet-v2.xml" }) }, "tablet-v2" },
+    // The protocol the control centre uses beyond wstk's.
+    const protocols = wstk_build.clientProtocols(b, &.{
         .{ waystep.path("protocol/wlr-output-management-unstable-v1.xml"), "wlr-output-management-unstable-v1" },
-    };
-    var glue: [protocols.len]std.Build.LazyPath = undefined;
-    for (protocols, 0..) |p, i| {
-        const header = b.addSystemCommand(&.{ "wayland-scanner", "client-header" });
-        header.addFileArg(p[0]);
-        const h = b.fmt("{s}-client-protocol.h", .{p[1]});
-        _ = proto_dir.addCopyFile(header.addOutputFileArg(h), h);
-        const code = b.addSystemCommand(&.{ "wayland-scanner", "private-code" });
-        code.addFileArg(p[0]);
-        glue[i] = code.addOutputFileArg(b.fmt("{s}-protocol.c", .{p[1]}));
-    }
+    });
 
     // One "c" module for the control centre and the toolkit, so both see
     // the same C types.
@@ -63,8 +36,8 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    tc.addIncludePath(proto_dir.getDirectory());
-    tc.addIncludePath(wstk.path("src"));
+    wstk_build.addIncludes(wstk, tc);
+    tc.addIncludePath(protocols.include);
     for (system_libs) |lib| tc.linkSystemLibrary(lib, .{});
     const c_mod = tc.createModule();
 
@@ -90,7 +63,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     for (system_libs) |lib| mod.linkSystemLibrary(lib, .{});
-    for (glue) |g| mod.addCSourceFile(.{ .file = g });
+    for (protocols.glue) |g| mod.addCSourceFile(.{ .file = g });
     const exe = b.addExecutable(.{ .name = "waystep-control-centre", .root_module = mod });
     b.installArtifact(exe);
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("data/waystep-control-centre.desktop"), .{ .custom = datadir }, "applications/waystep-control-centre.desktop").step);
