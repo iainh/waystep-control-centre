@@ -2,8 +2,9 @@
 //! Appearance menu choose it: the theme packs and styles in the Themes
 //! and Styles directories, with a preview WayStep's own theme code draws
 //! (windows, a menu and an icon). Choosing one loads it as
-//! `waystep-setstyle` does. Below it, the pointer's theme and size, and
-//! the icon theme GTK programs and WayStep's file manager use.
+//! `waystep-setstyle` does. Below it, the pointer's theme and size, the
+//! icon theme GTK programs and WayStep's file manager use, and where
+//! WayStep's programs put their scroll arrows.
 
 const std = @import("std");
 const toolkit = @import("toolkit");
@@ -162,6 +163,9 @@ const window_choices = [_]Choice{
     .{ .key = "NewStyle", .label = "Title bar style", .values = &.{ "new", "old", "next" }, .names = &.{ "Modern", "Classic", "NeXT" }, .default = 0 },
     .{ .key = "MenuStyle", .label = "Menu style", .values = &.{ "normal", "singletexture", "flat" }, .names = &.{ "Separate entries", "Single texture", "Flat" }, .default = 0 },
 };
+
+/// The scroll arrows' places, in the order of `ui.ArrowPlacement`.
+const arrow_names = [_][]const u8{ "At each end", "Together" };
 
 pub const Page = struct {
     entries: std.ArrayList(Entry) = .empty,
@@ -535,15 +539,24 @@ pub const Page = struct {
         const ptr_note = "Programs already running keep the pointer they loaded.";
         const ptr_note_label = try l.wrapLabel(pointer, ptr_note, .small, .{});
 
+        // The icons and the scroll bars, side by side.
+        const lower = try l.grid(l.root, 2, .{ .homogeneous = true, .spacing = .wide });
         var icon_names: std.ArrayList([]const u8) = .empty;
         try icon_names.append(l.gpa, "Default");
         for (p.icon_themes.items) |t| try icon_names.append(l.gpa, t.name);
-        const icons = try l.group(l.root, .{});
+        const icons = try l.group(lower, .{});
         const icon_form = try l.form(icons, .{});
         const icon_theme = try l.formRow(icon_form, "Theme");
         const icon_pop = try l.popUp(icon_theme.row, icon_names.items, .{ .expand = true, .min_width = 6 * line, .max_width = 12 * line });
         const icon_note = "Used by the file manager and GTK programs. Some programs show the new icons only when next started.";
         const icon_note_label = try l.wrapLabel(icons, icon_note, .small, .{});
+
+        const scrolls = try l.group(lower, .{});
+        const scroll_form = try l.form(scrolls, .{});
+        const arrows = try l.formRow(scroll_form, "Arrows");
+        const arrows_pop = try l.popUp(arrows.row, &arrow_names, .{ .expand = true });
+        const arrows_note = "Together puts both arrows at the bottom, or at the left of a horizontal scroll bar. Programs already running keep theirs until next started.";
+        const arrows_note_label = try l.wrapLabel(scrolls, arrows_note, .small, .{});
         l.solve();
 
         // Painted and handled.
@@ -602,6 +615,19 @@ pub const Page = struct {
             p.saveIconTheme(app);
         }
         u.label(l.rect(icon_note_label), icon_note, .{ .font = u.theme.small, .wrap = true });
+
+        u.frameBox(l.rect(scrolls), "Scroll bars");
+        u.label(l.rect(arrows.label), "Arrows", .{});
+        var placement: usize = @intFromEnum(ui.scroller_arrows.*);
+        if (try u.popUp(Id.of("scroll-arrows", 0), l.rect(arrows_pop), &placement, .{ .items = &arrow_names })) {
+            const a: ui.ArrowPlacement = @enumFromInt(placement);
+            // This program's scroll bars change at once.
+            ui.scroller_arrows.* = a;
+            app.store.writeIn("Global", ui.ArrowPlacement.key, a.name()) catch {
+                p.status = "Could not save where the scroll arrows go.";
+            };
+        }
+        u.label(l.rect(arrows_note_label), arrows_note, .{ .font = u.theme.small, .wrap = true });
     }
 
     fn drawRow(p: *Page, u: *Ui, row: Ui.Row) void {

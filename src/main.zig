@@ -636,6 +636,7 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     toolkit.proplist.setCaseSensitive(false);
     const app = try gpa.create(App);
     app.store = Store.init(gpa, init.io, init.environ_map);
+    ui.scroller_arrows.* = .read(gpa, init.io, init.environ_map);
     app.lib = try gpa.create(toolkit.font.Library);
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
     app.gtk = .init(gpa, init.io, init.environ_map, app.store.home());
