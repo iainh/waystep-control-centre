@@ -33,10 +33,11 @@ WayStep applies the change at once.
 
 ## Building
 
-It builds against a WayStep source tree beside this one (`../waystep`, see
-`build.zig.zon`), whose `src/toolkit.zig` exports the WINGs widgets and
-the immediate-mode widgets built on them, fonts, raster images, defaults
-domains and themes. Beyond WayStep's own requirements it needs
+It builds against [wstk](https://github.com/iainh/wstk), the WayStep Toolkit, checked out beside this
+tree (`../wstk`, see `build.zig.zon`), which provides the immediate-mode
+widgets, fonts, raster images, defaults domains and themes, and reads
+one protocol from a WayStep source tree beside it (`../waystep`).
+Beyond their requirements it needs
 `wayland-client` and `wayland-protocols`. At run time the Account page
 uses AccountsService, if it is installed, to change the full name.
 
