@@ -3,8 +3,8 @@
 //! and Styles directories, with a preview WayStep's own theme code draws
 //! (windows, a menu and an icon). Choosing one loads it as
 //! `waystep-setstyle` does. Below it, the pointer's theme and size, the
-//! icon theme GTK programs and WayStep's file manager use, and where
-//! WayStep's programs put their scroll arrows.
+//! icon theme GTK programs and WayStep's file manager use, where
+//! WayStep's programs put their scroll arrows, and their accent colour.
 
 const std = @import("std");
 const toolkit = @import("toolkit");
@@ -557,6 +557,18 @@ pub const Page = struct {
         const arrows_pop = try l.popUp(arrows.row, &arrow_names, .{ .expand = true });
         const arrows_note = "Together puts both arrows at the bottom, or at the left of a horizontal scroll bar. Programs already running keep theirs until next started.";
         const arrows_note_label = try l.wrapLabel(scrolls, arrows_note, .small, .{});
+
+        // A swatch for each accent, as macOS's General settings show them.
+        const current_accent: ui.Palette.Accent = for (0..ui.Palette.Accent.names.len) |i| {
+            const a: ui.Palette.Accent = @enumFromInt(i);
+            if (std.meta.eql(ui.Palette.withAccent(a), u.theme.palette)) break a;
+        } else .blue;
+        const accents = try l.group(l.root, .{});
+        const accent_row = try l.row(accents, .{});
+        var swatches: [ui.Palette.Accent.names.len]ui.Layout.Handle = undefined;
+        for (&swatches) |*sw| sw.* = try l.leaf(accent_row, .fixed(32), .fixed(24), .{});
+        const accent_note = "Selections, focus rings, sliders and chosen options in WayStep and its programs. Programs already running change when next started.";
+        const accent_note_label = try l.wrapLabel(accents, accent_note, .small, .{});
         l.solve();
 
         // Painted and handled.
@@ -628,6 +640,19 @@ pub const Page = struct {
             };
         }
         u.label(l.rect(arrows_note_label), arrows_note, .{ .font = u.theme.small, .wrap = true });
+
+        u.frameBox(l.rect(accents), "Accent colour");
+        for (swatches, 0..) |sw, i| {
+            const a: ui.Palette.Accent = @enumFromInt(i);
+            if (u.colorWell(Id.of("accent", i), l.rect(sw), ui.Palette.withAccent(a).accent_bottom, .{ .selected = a == current_accent })) {
+                app.store.writeIn("Global", ui.Palette.Accent.key, a.name()) catch {
+                    p.status = "Could not save the accent colour.";
+                };
+                // This window takes it at once.
+                app.setAccent(a);
+            }
+        }
+        u.label(l.rect(accent_note_label), accent_note, .{ .font = u.theme.small, .wrap = true });
     }
 
     fn drawRow(p: *Page, u: *Ui, row: Ui.Row) void {

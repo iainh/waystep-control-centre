@@ -356,6 +356,18 @@ pub const App = struct {
         _ = c.timerfd_settime(app.timer_fd, 0, &spec, null);
     }
 
+    /// Draws the window in accent `a`: its palette, and the section
+    /// icons shown held on the selection colour.
+    pub fn setAccent(app: *App, a: ui.Palette.Accent) void {
+        app.ui.theme.palette = .withAccent(a);
+        for (sections, 0..) |s, n| {
+            const img = loadIcon(s.icon, app.ui.theme.palette.selection) catch continue;
+            app.icons[n][1].release();
+            app.icons[n][1] = img;
+        }
+        app.redraw();
+    }
+
     pub fn redraw(app: *App) void {
         app.win.redraw();
     }
@@ -637,11 +649,12 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     const app = try gpa.create(App);
     app.store = Store.init(gpa, init.io, init.environ_map);
     ui.scroller_arrows.* = .read(gpa, init.io, init.environ_map);
+    const accent = ui.readAccent(gpa, init.io, init.environ_map);
     app.lib = try gpa.create(toolkit.font.Library);
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
     app.gtk = .init(gpa, init.io, init.environ_map, app.store.home());
     app.current = start;
-    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, band_backs[bandOf(s.section) % 2]), try loadIcon(s.icon, ui.Palette.default.selection) };
+    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, band_backs[bandOf(s.section) % 2]), try loadIcon(s.icon, ui.Palette.withAccent(accent).selection) };
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
     app.ready = false;
@@ -661,6 +674,7 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     _ = c.wl_display_roundtrip(app.disp.display);
     // Made for WINGs' default font, then for the desktop's.
     app.ui = try Ui.init(gpa, app.lib, .{});
+    app.ui.theme.palette = .withAccent(accent);
     try app.fitFonts();
     app.displays = Displays.init(app);
     app.background = Background.init(app);
