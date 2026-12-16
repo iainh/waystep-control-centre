@@ -331,12 +331,15 @@ pub const Page = struct {
             p.select(app);
         }
         const sr = l.rect(sample);
+        // Its corners rounded once the sample is drawn.
+        const corners: ?ui.look.Corners = if (u.painting()) .save(u.canvas(), sr.x, sr.y, sr.w, sr.h) else null;
         u.fill(sr, u.theme.palette.white);
         if (u.painting()) ui.look.well(u.canvas(), &u.theme.palette, sr, false);
         const f = p.sample orelse u.theme.fonts.normal;
         const fh: i32 = @intCast(f.height);
         u.label(.{ .x = sr.x + 8, .y = sr.y + @divTrunc(sr.h - fh, 2), .w = sr.w - 16, .h = fh }, p.role().sample, .{ .font = f, .alignment = .center, .back = u.theme.palette.white });
         if (p.foreign) u.label(.{ .x = sr.x + 8, .y = sr.y + sr.h - u.theme.metrics.small_height - 4, .w = sr.w - 16, .h = u.theme.metrics.small_height }, "Set another way; choosing here replaces it.", .{ .font = small, .alignment = .center, .back = u.theme.palette.white });
+        if (corners) |k| k.round(u.canvas(), u.theme.palette.outline);
 
         u.label(l.rect(family_label), "Family", .{});
         if (try u.textField(Id.of("font-search", 0), &p.search, l.rect(search), .{}) == .edited) p.filter();
