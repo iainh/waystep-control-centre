@@ -33,8 +33,9 @@ WayStep applies the change at once.
 
 ## Building
 
-It builds against [wstk](https://github.com/iainh/wstk), the WayStep Toolkit, checked out beside this
-tree (`../wstk`, see `build.zig.zon`), which provides the immediate-mode
+It builds against [wstk](https://github.com/iainh/wstk), the WayStep Toolkit, which `zig build`
+fetches at the version `build.zig.zon` pins (`zig build --fork=../wstk`
+uses a checkout instead) and which provides the immediate-mode
 widgets, fonts, raster images, defaults domains and themes, and reads
 one protocol from a WayStep source tree beside it (`../waystep`).
 Beyond their requirements it needs
