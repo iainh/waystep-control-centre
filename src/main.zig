@@ -15,7 +15,7 @@ const ui = toolkit.ui;
 const Id = ui.Id;
 const Ui = ui.Context;
 const Rect = ui.Rect;
-const Store = @import("store.zig").Store;
+const Store = toolkit.store.Store;
 const Displays = @import("pages/displays.zig").Page;
 const Background = @import("pages/background.zig").Page;
 const Appearance = @import("pages/appearance.zig").Page;
@@ -647,7 +647,7 @@ pub fn main(init: std.process.Init) u8 {
 fn run(init: std.process.Init, start: ?Section) !u8 {
     toolkit.proplist.setCaseSensitive(false);
     const app = try gpa.create(App);
-    app.store = Store.init(gpa, init.io, init.environ_map);
+    app.store = Store.init(gpa, init.io, init.environ_map, .{ .prog = "waystep-control-centre", .version = build_options.version, .pkgdatadir = build_options.pkgdatadir, .pkgconfdir = build_options.pkgconfdir });
     ui.scroller_arrows.* = .read(gpa, init.io, init.environ_map);
     const accent = ui.readAccent(gpa, init.io, init.environ_map);
     app.lib = try gpa.create(toolkit.font.Library);

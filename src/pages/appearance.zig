@@ -18,7 +18,7 @@ const Id = ui.Id;
 const Ui = ui.Context;
 const Rect = ui.Rect;
 const App = @import("../main.zig").App;
-const Store = @import("../store.zig").Store;
+const Store = @import("toolkit").store.Store;
 const apps = @import("apps.zig");
 
 const gpa = std.heap.c_allocator;
