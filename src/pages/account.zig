@@ -3,7 +3,9 @@
 //! The picture is cropped square and kept as ~/.face, which the login
 //! screen reads, and given to AccountsService when it runs; the full name
 //! is changed through AccountsService, which lets a user change their own
-//! without a password. The password is changed with passwd.
+//! without a password. The password is changed with passwd. With a
+//! fingerprint reader, Touch ID's fingerprints are added and removed
+//! through fprintd, as macOS's Touch ID & Password does.
 
 const std = @import("std");
 const c = @import("c");
@@ -19,6 +21,7 @@ const accounts = @import("../accounts.zig");
 const dbus = @import("../dbus.zig");
 const Chooser = @import("../portal.zig").Chooser;
 const Change = @import("../passwd.zig").Change;
+const fprint = @import("../fprint.zig");
 const writePng = @import("../thumbs.zig").writePng;
 
 const gpa = std.heap.c_allocator;
@@ -63,11 +66,23 @@ pub const Page = struct {
     status: []const u8 = "",
     /// The status says something went wrong.
     failed: bool = false,
+    reader: *fprint.Reader,
+    /// What fprintd last said: whether there is a reader, the enrolled
+    /// fingers, and what happened.
+    touch: fprint.Result = .{},
+    /// The finger Add Fingerprint offers, among those not enrolled.
+    add_choice: usize = 0,
+    /// Where Touch ID is used and when it needs the password, from the
+    /// PAM services and Aurora's touchid.conf.
+    uses: [use_places.len]bool = @splat(false),
+    after_boot: bool = true,
 
     pub fn init(app: *App) Page {
         const f = app.ui.theme.fonts.normal;
         const change = gpa.create(Change) catch @panic("out of memory");
         change.* = .{ .wake_fd = app.wake_fd };
+        const reader = gpa.create(fprint.Reader) catch @panic("out of memory");
+        reader.* = .{ .wake_fd = app.wake_fd };
         var p: Page = .{
             .uid = c.getuid(),
             .login = &.{},
@@ -79,6 +94,7 @@ pub const Page = struct {
             .new = ui.TextField.init(f, .{ .h = 22 }),
             .confirm = ui.TextField.init(f, .{ .h = 22 }),
             .change = change,
+            .reader = reader,
         };
         for ([_]*ui.TextField{ &p.current, &p.new, &p.confirm }) |t| t.secure = true;
         p.initial_font = app.ui.theme.fonts.boldOfSize(48) catch null;
@@ -117,6 +133,18 @@ pub const Page = struct {
         p.name.setText(gpa, p.full) catch {};
         p.loadPicture(icon);
         p.loadFaces(app);
+        // fprintd answers on its own thread; the group shows once it has.
+        _ = p.reader.list();
+        p.readTouchIdSetup();
+    }
+
+    /// Which PAM services offer a fingerprint, and whether Touch ID waits
+    /// for the password after a restart. Only an administrator changes
+    /// these, so the page says what they are.
+    fn readTouchIdSetup(p: *Page) void {
+        var buf: [8192]u8 = undefined;
+        for (use_places, 0..) |place, i| p.uses[i] = activeLine(readSmall(place.pam, &buf), "pam_fprintd.so");
+        p.after_boot = needsPasswordAfterBoot(readSmall("/etc/aurora/touchid.conf", &buf));
     }
 
     /// The picture as the login screen finds it: AccountsService's, else
@@ -242,8 +270,10 @@ pub const Page = struct {
         p.say("Changing the password...", false);
     }
 
-    /// A worker has finished: the file chooser has closed, or passwd.
+    /// A worker has finished, or moved on: the file chooser has closed,
+    /// passwd has ended, or fprintd has said something.
     pub fn wake(p: *Page) void {
+        if (p.reader.take()) |result| p.touch = result;
         if (p.chooser.take()) |result| {
             var r = result;
             defer {
@@ -318,6 +348,10 @@ pub const Page = struct {
         const pw_hint_label = try l.wrapLabel(pw_foot, pw_hint, .small, .{ .expand = true });
         const change = try l.button(pw_foot, "Change Password", .{ .min_width = 120, .@"align" = .start });
 
+        // Touch ID, with a reader.
+        var touch: TouchLayout = undefined;
+        if (p.touch.present) touch = try p.layoutTouch(&l);
+
         // A note across the page's foot.
         const note_label = try l.wrapLabel(l.root, p.status, .small, .{});
         l.solve();
@@ -358,7 +392,132 @@ pub const Page = struct {
         const ready = !p.change.busy and p.new.text.items.len > 0 and std.mem.eql(u8, p.new.text.items, p.confirm.text.items);
         if (u.button(Id.of("ac-change", 0), l.rect(change), "Change Password", .{ .enabled = ready }) or (submitted and ready)) p.changePassword();
 
+        if (p.touch.present) try p.passTouch(u, &l, &touch);
+
         u.label(l.rect(note_label), p.status, .{ .font = small, .wrap = true, .color = if (p.failed) error_color else null });
+    }
+
+    /// The Touch ID group's pieces: a row for each enrolled finger, then
+    /// Add Fingerprint with its finger, or enrolment's progress.
+    const TouchLayout = struct {
+        group: ui.Layout.Handle,
+        names: [fprint.fingers.len]ui.Layout.Handle,
+        removes: [fprint.fingers.len]ui.Layout.Handle,
+        none: ui.Layout.Handle,
+        pick: ui.Layout.Handle,
+        act: ui.Layout.Handle,
+        status: ui.Layout.Handle,
+        hint: ui.Layout.Handle,
+        /// The fingers not enrolled, as `pick` lists them: labels, and
+        /// their entries in fprint.fingers.
+        free_labels: [fprint.fingers.len][]const u8,
+        free: [fprint.fingers.len]usize,
+        free_len: usize,
+        hint_text: []const u8,
+        hint_buf: [400]u8,
+        status_text: []const u8,
+        status_buf: [160]u8,
+    };
+
+    fn layoutTouch(p: *Page, l: *ui.Layout) !TouchLayout {
+        var t: TouchLayout = undefined;
+        t.group = try l.group(l.root, .{});
+        const list = try l.column(t.group, .{ .spacing = .half });
+        var any = false;
+        for (fprint.fingers, 0..) |f, i| {
+            if (!p.isEnrolled(i)) continue;
+            any = true;
+            const r = try l.row(list, .{});
+            t.names[i] = try l.label(r, f.label, .normal, .{ .expand = true });
+            t.removes[i] = try l.button(r, "Remove", .{ .min_width = 80 });
+        }
+        if (!any) t.none = try l.label(list, "No fingerprints yet.", .normal, .{});
+
+        t.free_len = 0;
+        for (fprint.fingers, 0..) |f, i| {
+            if (p.isEnrolled(i)) continue;
+            t.free_labels[t.free_len] = f.label;
+            t.free[t.free_len] = i;
+            t.free_len += 1;
+        }
+        if (t.free_len > 0) p.add_choice = @min(p.add_choice, t.free_len - 1);
+        const add = try l.row(t.group, .{ .spacing = .half });
+        if (p.reader.enrolling()) {
+            t.status_text = p.progress(&t.status_buf);
+            t.pick = try l.wrapLabel(add, t.status_text, .normal, .{ .expand = true });
+            t.act = try l.button(add, "Cancel", .{ .min_width = 112, .@"align" = .start });
+        } else {
+            t.status_text = p.touch.message;
+            t.pick = try l.popUp(add, t.free_labels[0..t.free_len], .{ .expand = true });
+            t.act = try l.button(add, "Add Fingerprint", .{ .min_width = 112 });
+        }
+        t.status = try l.wrapLabel(t.group, if (p.reader.enrolling()) "" else t.status_text, .small, .{});
+        t.hint_text = p.useText(&t.hint_buf);
+        t.hint = try l.wrapLabel(t.group, t.hint_text, .small, .{});
+        return t;
+    }
+
+    fn passTouch(p: *Page, u: *Ui, l: *ui.Layout, t: *TouchLayout) !void {
+        const small = u.theme.small;
+        u.frameBox(l.rect(t.group), "Touch ID");
+        var any = false;
+        for (fprint.fingers, 0..) |f, i| {
+            if (!p.isEnrolled(i)) continue;
+            any = true;
+            u.label(l.rect(t.names[i]), f.label, .{});
+            if (u.button(Id.of("ac-touch-remove", i), l.rect(t.removes[i]), "Remove", .{ .enabled = !p.reader.busy })) _ = p.reader.delete(i);
+        }
+        if (!any) u.label(l.rect(t.none), "No fingerprints yet.", .{ .color = u.theme.palette.dark_gray });
+
+        if (p.reader.enrolling()) {
+            u.label(l.rect(t.pick), t.status_text, .{ .wrap = true });
+            if (u.button(Id.of("ac-touch-cancel", 0), l.rect(t.act), "Cancel", .{})) p.reader.stop();
+        } else {
+            _ = try u.popUp(Id.of("ac-touch-finger", 0), l.rect(t.pick), &p.add_choice, .{ .items = t.free_labels[0..t.free_len], .enabled = !p.reader.busy });
+            const can_add = !p.reader.busy and t.free_len > 0;
+            if (u.button(Id.of("ac-touch-add", 0), l.rect(t.act), "Add Fingerprint", .{ .enabled = can_add }))
+                _ = p.reader.enroll(t.free[p.add_choice]);
+            u.label(l.rect(t.status), t.status_text, .{ .font = small, .wrap = true, .color = if (p.touch.failed) error_color else null });
+        }
+        u.label(l.rect(t.hint), t.hint_text, .{ .font = small, .wrap = true });
+    }
+
+    fn isEnrolled(p: *const Page, i: usize) bool {
+        return p.touch.enrolled & (@as(fprint.Set, 1) << @intCast(i)) != 0;
+    }
+
+    /// Enrolment's progress: the stage, out of how many when the reader
+    /// says, and what to do next.
+    fn progress(p: *const Page, buf: []u8) []const u8 {
+        const r = p.reader;
+        const step: fprint.Step = @enumFromInt(r.step.load(.acquire));
+        if (step == .none) return "Waiting for the fingerprint reader\u{2026}";
+        const passed = r.passed.load(.acquire);
+        const stages = r.stages.load(.acquire);
+        if (stages == 0) return step.text();
+        return std.fmt.bufPrint(buf, "{s} ({d} of {d})", .{ step.text(), passed, stages }) catch step.text();
+    }
+
+    /// Where a fingerprint is taken, and when the password is needed.
+    fn useText(p: *const Page, buf: []u8) []const u8 {
+        var w: std.Io.Writer = .fixed(buf);
+        var n: usize = 0;
+        for (p.uses) |on| n += @intFromBool(on);
+        if (n == 0) {
+            w.writeAll("Nothing asks for a fingerprint yet: an administrator adds pam_fprintd to the screen lock's, sudo's and polkit's PAM services.") catch {};
+        } else {
+            w.writeAll("Touch ID works for ") catch {};
+            var k: usize = 0;
+            for (use_places, p.uses) |place, on| {
+                if (!on) continue;
+                k += 1;
+                const sep = if (k == 1) "" else if (k == n) " and " else ", ";
+                w.print("{s}{s}", .{ sep, place.what }) catch {};
+            }
+            w.writeAll(". Everything else, such as the login screen, takes the password.") catch {};
+        }
+        if (p.after_boot) w.writeAll(" After a restart, Touch ID works once you have logged in with your password.") catch {};
+        return w.buffered();
     }
 
     fn shownName(p: *const Page) []const u8 {
@@ -395,6 +554,65 @@ pub const Page = struct {
         u.image(img, .{ .x = r.x + @divTrunc(r.w - face_in_cell, 2), .y = r.y + @divTrunc(r.h - face_in_cell, 2), .w = face_in_cell, .h = face_in_cell });
     }
 };
+
+/// The PAM services a fingerprint can answer, and what each does.
+const use_places = [_]struct { pam: [:0]const u8, what: []const u8 }{
+    .{ .pam = "/etc/pam.d/waystep-lock-fingerprint", .what = "unlocking the screen" },
+    .{ .pam = "/etc/pam.d/sudo", .what = "sudo" },
+    .{ .pam = "/etc/pam.d/polkit-1", .what = "administrator prompts" },
+};
+
+/// The start of the file at `path`, or "" when it can't be read.
+fn readSmall(path: [:0]const u8, buf: []u8) []const u8 {
+    const fd = c.open(path.ptr, c.O_RDONLY | c.O_CLOEXEC);
+    if (fd < 0) return "";
+    defer _ = c.close(fd);
+    var n: usize = 0;
+    while (n < buf.len) {
+        const got = c.read(fd, buf[n..].ptr, buf.len - n);
+        if (got <= 0) break;
+        n += @intCast(got);
+    }
+    return buf[0..n];
+}
+
+/// Whether a line of `text` that isn't a comment mentions `needle`.
+fn activeLine(text: []const u8, needle: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const t = std.mem.trimStart(u8, line, " \t");
+        if (t.len == 0 or t[0] == '#') continue;
+        if (std.mem.indexOf(u8, t, needle) != null) return true;
+    }
+    return false;
+}
+
+/// touchid.conf's require_password_after_boot: only "no" turns it off,
+/// as aurora-touchid-rearm reads it.
+fn needsPasswordAfterBoot(text: []const u8) bool {
+    var needs = true;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const t = std.mem.trim(u8, line, " \t\r");
+        if (t.len == 0 or t[0] == '#') continue;
+        const eq = std.mem.indexOfScalar(u8, t, '=') orelse continue;
+        if (!std.mem.eql(u8, std.mem.trim(u8, t[0..eq], " \t"), "require_password_after_boot")) continue;
+        needs = !std.mem.eql(u8, std.mem.trim(u8, t[eq + 1 ..], " \t"), "no");
+    }
+    return needs;
+}
+
+test "Touch ID's setup is read from the uncommented lines" {
+    const conf =
+        \\#require_password_after_boot = no
+        \\
+    ;
+    try std.testing.expect(needsPasswordAfterBoot(conf));
+    try std.testing.expect(!needsPasswordAfterBoot("require_password_after_boot = no\n"));
+    try std.testing.expect(needsPasswordAfterBoot("require_password_after_boot=maybe\n"));
+    try std.testing.expect(!activeLine("# -auth sufficient pam_fprintd.so\nauth include system-auth\n", "pam_fprintd.so"));
+    try std.testing.expect(activeLine("  -auth sufficient pam_fprintd.so\n", "pam_fprintd.so"));
+}
 
 fn clear(t: *ui.TextField) void {
     std.crypto.secureZero(u8, t.text.items);

@@ -702,5 +702,7 @@ test {
     _ = @import("thumbs.zig");
     _ = @import("portal.zig");
     _ = @import("passwd.zig");
+    _ = @import("fprint.zig");
+    _ = @import("pages/account.zig");
     _ = @import("preview.zig");
 }
