@@ -25,16 +25,17 @@ as they are made.
 | Notifications | Whether WayStep shows notifications, Do Not Disturb (critical ones still show), the corner or edge they appear at, picked on a picture of the screen (`NotificationPosition`), and how long they stay (`NotificationTimeout`). A button sends a test notification. |
 | Screen Lock | When the screen blanks (`ScreenBlankDelay`) and whether it dims first (`ScreenDim`), whether and how long after blanking it locks (`ScreenLock`, `ScreenLockDelay`), locking before sleep (`LockOnSuspend`) and the locker program (`LockCommand`, waystep-lock by default), with a warning when it isn't installed. Lock Now locks at once through logind. |
 | Power | The battery's charge, what it is doing and the time left, and how much of its original charge it holds, from UPower; Preserve Battery Health, UPower's charge limit, where the battery supports one; the power mode (Performance, Balanced, Power Saver) when power-profiles-daemon runs, and whether low battery switches to Power Saver (`PowerSaverOnLowBattery`); the battery levels WayStep warns at and what it does when the battery is nearly empty (`LowBatteryLevel`, `CriticalBatteryLevel`, `CriticalBatteryAction`); how long without input before the computer suspends, on battery and plugged in (`SuspendOnBatteryDelay`, `SuspendOnACDelay`); and what the power button and closing the lid do (`PowerButtonAction`, `LidCloseAction`): suspend, hibernate where the computer can, shut down, lock the screen or nothing. |
-| Account | The picture the login screen shows, chosen from WayStep's account pictures or any picture, cropped square to at most 256 pixels and kept as `~/.face`, readable by anyone so the login screen can show it; the full name, through AccountsService; and the password, through `passwd`, which asks PAM to check the current password and the new one's strength. With a fingerprint reader, such as a Mac's Touch ID, the fingerprints fprintd keeps for you: adding one, following the reader's steps, and removing one, which ask polkit and so the polkit agent for your password. It also says where Touch ID works, from the PAM services that use `pam_fprintd`, and whether it needs the password after a restart, from Aurora's `/etc/aurora/touchid.conf`; an administrator changes those. Without AccountsService the full name shows but can't be changed here; with it the picture goes to AccountsService too, which GNOME's and KDE's login screens read. |
+| Account | The picture the login screen shows, chosen from WayStep's account pictures or any picture, cropped square to at most 256 pixels and kept as `~/.face`, readable by anyone so the login screen can show it; the full name, through AccountsService; and the password, through `passwd`, which asks PAM to check the current password and the new one's strength. With a fingerprint reader, such as a Mac's Touch ID, the fingerprints fprintd keeps for you: adding one, following the reader's steps, and removing one, which ask polkit and so the polkit agent for your password. Check boxes turn Touch ID on and off for unlocking the screen, sudo and administrator prompts, by the one `pam_fprintd` line in `/etc/pam.d/waystep-lock-fingerprint`, `sudo` and `polkit-1`, and set whether it requires the password after a restart, Aurora's `require_password_after_boot` in `/etc/aurora/touchid.conf`, which applies from the next restart. These are the computer's, so each change asks for an administrator's password. Turning one off comments the line out with a `#`, and turning it on removes the `#` again, or adds `-auth sufficient pam_fprintd.so` in front of the service's first auth line, as Aurora's `touchid-pam` does; nothing else in the file changes. Off for the screen lock means waystep-lock's fingerprint check finds nothing to run and stops, so the lock takes only the password. Without AccountsService the full name shows but can't be changed here; with it the picture goes to AccountsService too, which GNOME's and KDE's login screens read. |
 | Users & Groups | The people who use the computer, from AccountsService, with their pictures, full names and whether each is an administrator or a standard user; adding a user, with a full name, an account name offered from it, a type and a password, which AccountsService is given as a crypt(3) hash made with libcrypt, as GNOME's Users panel gives it; deleting a user, keeping or deleting their home folder; and making another user an administrator or a standard user. It won't delete your own account or make the only administrator a standard user, and your own picture, name and password stay on the Account page, which a button opens. |
 | Date & Time | The date and time, ticking, and the time zone, through systemd-timedated: setting the time automatically from the network, where timedated can; the date and time typed in when it is off; and the time zone, chosen from timedated's list with a search. They apply to everyone who uses the computer. |
+| Startup Disk | On a Mac with Apple silicon running Aurora, and only where `aurora-bless` is installed: the disks the Mac can start up from, as large icons with their names, the one it starts up from selected. Only root can read the Mac's NVRAM, so the page opens locked, as macOS's panes do: clicking the lock asks for an administrator's password, which polkit keeps for a few minutes, and shows the disks. Clicking one makes it the startup disk, or, with Just for the next restart, the disk for the next restart only (`aurora-bless --next`), which Clear takes back. Restart asks first, then asks logind to restart. |
 | About | What the computer is, as macOS's About This Mac says: its model, processor, memory, operating system and kernel, from systemd-hostnamed and, where it says nothing, the firmware and `/proc`; and its name, which sets hostnamed's pretty name and a hostname made from it of lowercase letters, digits and hyphens, the name the network and the login screen's title bar show. |
 
 It writes the defaults domains with the same code as WayStep's
 `waystep-wdwrite`, `waystep-setbg` and `waystep-setstyle`, and a running
 WayStep applies the change at once.
 
-`--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|about|apps` opens on a section.
+`--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|startup|about|apps` opens on a section.
 
 ## Building
 
@@ -51,11 +52,41 @@ systemd-timedated and systemd-hostnamed.
 
 Changes to users, the date, time and time zone and the computer's name
 ask polkit, so the session's polkit agent asks for an administrator's
-password. A prompt dismissed leaves the page as it was.
+password. A prompt dismissed leaves the page as it was. So do the startup
+disk and where Touch ID works, which only root can change: the control
+centre runs its helper for them with `pkexec`, while the window goes on
+drawing.
 
 ```sh
 zig build -Doptimize=ReleaseSafe --prefix /usr/local install
 ```
+
+This installs, beside the program, its root helper as
+`libexec/waystep-control-centre-helper` and the polkit actions that let
+`pkexec` run it as `share/polkit-1/actions/org.waystep.control-centre.policy`,
+which names the helper by its installed path:
+`org.waystep.control-centre.startup-disk` for its `bless` commands and
+`org.waystep.control-centre.touchid` for its `touchid` ones. Active
+sessions are asked for an administrator's password once, kept for a few
+minutes. The helper links no toolkit and no libc and takes only:
+
+- `bless list`, which prints each startup disk, marked as the one the
+  computer starts up from and the one for the next restart;
+- `bless set NAME [next]`, for a NAME `aurora-bless --list-volumes` lists
+  exactly once, and `bless clear-next`, both running `/usr/bin/aurora-bless`
+  with `-y`;
+- `touchid sudo|polkit-1|waystep-lock-fingerprint on|off` and
+  `touchid after-boot yes|no`.
+
+It replaces a file atomically, a new file beside it with its owner and
+mode, synced and renamed over it, and refuses one that is missing, a
+symbolic link, or one it cannot read with certainty (an `@include`, a line
+continued with `\`, `pam_fprintd` twice or not on an auth line, a setting
+twice), as a broken PAM file can lock everyone out. Anything else is
+refused, each with its own exit status. `--root DIR`, refused when it runs
+as root, runs it on a copy of the system under DIR, for testing; the
+control centre runs `$WAYSTEP_CONTROL_CENTRE_PKEXEC` instead of `pkexec`
+when it is set, so tests can run the helper with it.
 
 It finds WayStep's data and global defaults where it was built to look,
 else in `$XDG_DATA_DIRS/waystep` and the matching `etc/waystep` or

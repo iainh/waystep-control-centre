@@ -33,6 +33,7 @@ const Power = @import("pages/power.zig").Page;
 const DateTime = @import("pages/datetime.zig").Page;
 const About = @import("pages/about.zig").Page;
 const Users = @import("pages/users.zig").Page;
+const Startup = @import("pages/startup.zig").Page;
 const sysbus = @import("sysbus.zig");
 
 const gpa = std.heap.c_allocator;
@@ -49,7 +50,7 @@ const band_backs = [2]ui.Color{ .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 }, .{ .r = 0x
 const icon_size = 48;
 const min_cell_w = 96;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, about, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, startup, about, apps };
 
 /// Each section's title and icon: the first of `names` the icon theme
 /// draws, else its own `icon`.
@@ -69,6 +70,7 @@ const sections = [_]struct { section: Section, title: []const u8, names: []const
     .{ .section = .account, .title = "Account", .names = &.{ "preferences-desktop-user", "system-users", "user-info" }, .icon = @embedFile("icons/account.xpm") },
     .{ .section = .users, .title = "Users & Groups", .names = &.{ "system-users", "preferences-system-users", "user-group-properties" }, .icon = @embedFile("icons/users.xpm") },
     .{ .section = .datetime, .title = "Date & Time", .names = &.{ "preferences-system-time", "preferences-system-date-time", "x-office-calendar" }, .icon = @embedFile("icons/datetime.xpm") },
+    .{ .section = .startup, .title = "Startup Disk", .names = &.{ "drive-harddisk-system", "drive-harddisk" }, .icon = @embedFile("icons/startup.xpm") },
     .{ .section = .about, .title = "About", .names = &.{ "preferences-system-details", "help-about", "computer" }, .icon = @embedFile("icons/about.xpm") },
     .{ .section = .apps, .title = "Default Apps", .names = &.{"preferences-desktop-default-applications"}, .icon = @embedFile("icons/apps.xpm") },
 };
@@ -79,7 +81,7 @@ const bands = [_][]const Section{
     &.{ .appearance, .background, .fonts, .notifications, .lock },
     &.{ .displays, .keyboard, .mouse, .sound, .power },
     &.{ .network, .bluetooth },
-    &.{ .account, .users, .datetime, .apps, .about },
+    &.{ .account, .users, .datetime, .startup, .apps, .about },
 };
 
 fn bandOf(section: Section) usize {
@@ -133,6 +135,7 @@ pub const App = struct {
     users: Users,
     datetime: DateTime,
     about: About,
+    startup: Startup,
     /// The system bus, for the pages that talk to timedated, hostnamed
     /// and AccountsService.
     sysbus: *sysbus.Bus,
@@ -205,8 +208,16 @@ pub const App = struct {
         return @intCast(@max(1, @divTrunc(app.page_w - 2 * 12, app.cell_w)));
     }
 
+    /// Whether the grid shows `section`: Startup Disk only with
+    /// aurora-bless.
+    fn shown(app: *const App, section: Section) bool {
+        return section != .startup or app.startup.installed;
+    }
+
     fn bandHeight(app: *const App, band: []const Section) i32 {
-        const rows: i32 = @intCast(std.math.divCeil(usize, band.len, app.gridColumns()) catch 1);
+        var n: usize = 0;
+        for (band) |s| n += @intFromBool(app.shown(s));
+        const rows: i32 = @intCast(std.math.divCeil(usize, n, app.gridColumns()) catch 1);
         return 8 + rows * app.cell_h + 8;
     }
 
@@ -415,6 +426,11 @@ pub const App = struct {
         }
     }
 
+    /// The Startup Disk section's icon, which its page shows for each disk.
+    pub fn startupIcon(app: *const App) *raster.Image {
+        return app.icon_src[@backingInt(Section.startup)];
+    }
+
     pub fn redraw(app: *App) void {
         app.win.redraw();
     }
@@ -497,7 +513,10 @@ pub const App = struct {
             const band_h = app.bandHeight(band);
             u.fill(.{ .y = y, .w = app.page_w, .h = band_h }, band_backs[b % 2]);
             u.fill(.{ .y = y + band_h, .w = app.page_w, .h = 1 }, pal.shade);
-            for (band, 0..) |section, n| {
+            var n: usize = 0;
+            for (band) |section| {
+                if (!app.shown(section)) continue;
+                defer n += 1;
                 const i = @backingInt(section);
                 const r: Rect = .{
                     .x = 12 + @as(i32, @intCast(n % cols)) * cell_w,
@@ -543,6 +562,7 @@ pub const App = struct {
             .users => try app.users.pass(app, area),
             .datetime => try app.datetime.pass(app, area),
             .about => try app.about.pass(app, area),
+            .startup => try app.startup.pass(app, area),
             .apps => try app.apps.pass(app, area),
         }
     }
@@ -682,12 +702,12 @@ pub fn fontConfig(store: *Store) ui.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|about|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|startup|about|apps]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
         \\mouse and touchpad, network, Bluetooth, sound, notifications,
-        \\screen lock, power, your account, users, date and time, default
-        \\applications, and says what the computer is.
+        \\screen lock, power, your account, users, date and time, the
+        \\startup disk, default applications, and says what the computer is.
         \\
     , .{});
     return 1;
@@ -767,6 +787,7 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.users = Users.init(app);
     app.datetime = DateTime.init(app);
     app.about = About.init(app);
+    app.startup = Startup.init(app);
     // Laid out again, now the pages can say how wide they need to be.
     app.ready = true;
     try app.fitFonts();
@@ -783,6 +804,8 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
 }
 
 test {
+    _ = @import("helper.zig");
+    _ = @import("elevate.zig");
     _ = @import("pages/appearance.zig");
     _ = @import("pages/background.zig");
     _ = @import("pages/fonts.zig");

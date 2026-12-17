@@ -8,3 +8,6 @@ pub const version = "@version@";
 pub const pkgdatadir = "@pkgdatadir@";
 /// WayStep's global defaults. $WAYSTEP_PKGCONFDIR overrides it.
 pub const pkgconfdir = "@pkgconfdir@";
+/// The root helper the control centre runs with pkexec, where it is
+/// installed.
+pub const helper = "@helper@";

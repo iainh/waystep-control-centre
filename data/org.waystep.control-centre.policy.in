@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+"http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+
+  <vendor>WayStep</vendor>
+  <vendor_url>https://github.com/iainh/waystep-control-centre</vendor_url>
+
+  <!-- pkexec picks the action by the helper's path and its first argument. -->
+  <action id="org.waystep.control-centre.startup-disk">
+    <description>Read and change the startup disk</description>
+    <message>Authentication is required to read or change the startup disk.</message>
+    <icon_name>waystep-control-centre</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@helper@</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">bless</annotate>
+  </action>
+
+  <action id="org.waystep.control-centre.touchid">
+    <description>Change where Touch ID can be used</description>
+    <message>Authentication is required to change where Touch ID can be used.</message>
+    <icon_name>waystep-control-centre</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@helper@</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">touchid</annotate>
+  </action>
+
+</policyconfig>

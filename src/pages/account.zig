@@ -23,6 +23,7 @@ const Chooser = @import("../portal.zig").Chooser;
 const Change = @import("../passwd.zig").Change;
 const fprint = @import("../fprint.zig");
 const writePng = @import("../thumbs.zig").writePng;
+const elevate = @import("../elevate.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -76,6 +77,11 @@ pub const Page = struct {
     /// PAM services and Aurora's touchid.conf.
     uses: [use_places.len]bool = @splat(false),
     after_boot: bool = true,
+    /// The root helper, which changes them as administrator, and the
+    /// change it is making: a place, or after_boot_item, and its new value.
+    run: elevate.Run,
+    pending: ?struct { item: usize, on: bool } = null,
+    status_buf: [320]u8 = undefined,
 
     pub fn init(app: *App) Page {
         const f = app.ui.theme.fonts.normal;
@@ -95,6 +101,7 @@ pub const Page = struct {
             .confirm = ui.TextField.init(f, .{ .h = 22 }),
             .change = change,
             .reader = reader,
+            .run = .{ .disp = app.disp, .win = app.win },
         };
         for ([_]*ui.TextField{ &p.current, &p.new, &p.confirm }) |t| t.secure = true;
         p.initial_font = app.ui.theme.fonts.boldOfSize(48) catch null;
@@ -139,8 +146,7 @@ pub const Page = struct {
     }
 
     /// Which PAM services offer a fingerprint, and whether Touch ID waits
-    /// for the password after a restart. Only an administrator changes
-    /// these, so the page says what they are.
+    /// for the password after a restart.
     fn readTouchIdSetup(p: *Page) void {
         var buf: [8192]u8 = undefined;
         for (use_places, 0..) |place, i| p.uses[i] = activeLine(readSmall(place.pam, &buf), "pam_fprintd.so");
@@ -407,14 +413,16 @@ pub const Page = struct {
         pick: ui.Layout.Handle,
         act: ui.Layout.Handle,
         status: ui.Layout.Handle,
+        has_status: bool,
+        uses_label: ui.Layout.Handle,
+        checks: [use_places.len]ui.Layout.Handle,
+        after_check: ui.Layout.Handle,
         hint: ui.Layout.Handle,
         /// The fingers not enrolled, as `pick` lists them: labels, and
         /// their entries in fprint.fingers.
         free_labels: [fprint.fingers.len][]const u8,
         free: [fprint.fingers.len]usize,
         free_len: usize,
-        hint_text: []const u8,
-        hint_buf: [400]u8,
         status_text: []const u8,
         status_buf: [160]u8,
     };
@@ -451,9 +459,14 @@ pub const Page = struct {
             t.pick = try l.popUp(add, t.free_labels[0..t.free_len], .{ .expand = true });
             t.act = try l.button(add, "Add Fingerprint", .{ .min_width = 112 });
         }
-        t.status = try l.wrapLabel(t.group, if (p.reader.enrolling()) "" else t.status_text, .small, .{});
-        t.hint_text = p.useText(&t.hint_buf);
-        t.hint = try l.wrapLabel(t.group, t.hint_text, .small, .{});
+        // fprintd's message, when it has one.
+        t.has_status = !p.reader.enrolling() and t.status_text.len > 0;
+        if (t.has_status) t.status = try l.wrapLabel(t.group, t.status_text, .small, .{});
+        t.uses_label = try l.label(t.group, uses_title, .normal, .{});
+        const checks = try l.column(t.group, .{ .spacing = .half });
+        for (use_places, 0..) |place, i| t.checks[i] = try l.checkBox(checks, place.label, .{});
+        t.after_check = try l.wrapCheckBox(t.group, after_boot_label, .{});
+        t.hint = try l.wrapLabel(t.group, touch_hint, .small, .{});
         return t;
     }
 
@@ -477,9 +490,18 @@ pub const Page = struct {
             const can_add = !p.reader.busy and t.free_len > 0;
             if (u.button(Id.of("ac-touch-add", 0), l.rect(t.act), "Add Fingerprint", .{ .enabled = can_add }))
                 _ = p.reader.enroll(t.free[p.add_choice]);
-            u.label(l.rect(t.status), t.status_text, .{ .font = small, .wrap = true, .color = if (p.touch.failed) error_color else null });
+            if (t.has_status) u.label(l.rect(t.status), t.status_text, .{ .font = small, .wrap = true, .color = if (p.touch.failed) error_color else null });
         }
-        u.label(l.rect(t.hint), t.hint_text, .{ .font = small, .wrap = true });
+        u.label(l.rect(t.uses_label), uses_title, .{});
+        // While the helper runs, the boxes show the change it is making.
+        const busy = p.run.busy();
+        for (use_places, 0..) |place, i| {
+            var on = p.uses[i];
+            if (u.checkBox(Id.of("ac-touch-use", i), l.rect(t.checks[i]), place.label, &on) and !u.measuring and !busy) p.setTouch(i, on);
+        }
+        var after = p.after_boot;
+        if (u.checkBox(Id.of("ac-touch-after-boot", 0), l.rect(t.after_check), after_boot_label, &after) and !u.measuring and !busy) p.setTouch(after_boot_item, after);
+        u.label(l.rect(t.hint), touch_hint, .{ .font = small, .wrap = true });
     }
 
     fn isEnrolled(p: *const Page, i: usize) bool {
@@ -498,26 +520,35 @@ pub const Page = struct {
         return std.fmt.bufPrint(buf, "{s} ({d} of {d})", .{ step.text(), passed, stages }) catch step.text();
     }
 
-    /// Where a fingerprint is taken, and when the password is needed.
-    fn useText(p: *const Page, buf: []u8) []const u8 {
-        var w: std.Io.Writer = .fixed(buf);
-        var n: usize = 0;
-        for (p.uses) |on| n += @intFromBool(on);
-        if (n == 0) {
-            w.writeAll("Nothing asks for a fingerprint yet: an administrator adds pam_fprintd to the screen lock's, sudo's and polkit's PAM services.") catch {};
-        } else {
-            w.writeAll("Touch ID works for ") catch {};
-            var k: usize = 0;
-            for (use_places, p.uses) |place, on| {
-                if (!on) continue;
-                k += 1;
-                const sep = if (k == 1) "" else if (k == n) " and " else ", ";
-                w.print("{s}{s}", .{ sep, place.what }) catch {};
-            }
-            w.writeAll(". Everything else, such as the login screen, takes the password.") catch {};
+    /// Turns Touch ID on or off for place `item`, or after_boot_item, as
+    /// administrator. The box shows the change until the helper ends, and
+    /// goes back if it did not make it.
+    fn setTouch(p: *Page, item: usize, on: bool) void {
+        p.say("", false);
+        p.pending = .{ .item = item, .on = on };
+        p.setItem(item, on);
+        const started = if (item == after_boot_item)
+            p.run.start(&.{ "touchid", "after-boot", if (on) "yes" else "no" }, p, onTouchSet)
+        else
+            p.run.start(&.{ "touchid", use_places[item].service, if (on) "on" else "off" }, p, onTouchSet);
+        if (!started) {
+            p.pending = null;
+            p.setItem(item, !on);
+            p.say("Could not run pkexec to ask for an administrator's password.", true);
         }
-        if (p.after_boot) w.writeAll(" After a restart, Touch ID works once you have logged in with your password.") catch {};
-        return w.buffered();
+    }
+
+    fn setItem(p: *Page, item: usize, on: bool) void {
+        if (item == after_boot_item) p.after_boot = on else p.uses[item] = on;
+    }
+
+    fn onTouchSet(p: *Page, o: elevate.Outcome, _: []const u8) void {
+        const done = p.pending orelse return;
+        p.pending = null;
+        if (o == .done) return;
+        p.setItem(done.item, !done.on);
+        if (o == .cancelled) return;
+        p.say(std.fmt.bufPrint(&p.status_buf, "Touch ID was not changed. {s}", .{o.reason()}) catch "Touch ID was not changed.", true);
     }
 
     fn shownName(p: *const Page) []const u8 {
@@ -555,12 +586,18 @@ pub const Page = struct {
     }
 };
 
-/// The PAM services a fingerprint can answer, and what each does.
-const use_places = [_]struct { pam: [:0]const u8, what: []const u8 }{
-    .{ .pam = "/etc/pam.d/waystep-lock-fingerprint", .what = "unlocking the screen" },
-    .{ .pam = "/etc/pam.d/sudo", .what = "sudo" },
-    .{ .pam = "/etc/pam.d/polkit-1", .what = "administrator prompts" },
+/// The PAM services a fingerprint can answer, the helper's names for
+/// them, and what each does.
+const use_places = [_]struct { pam: [:0]const u8, service: [*:0]const u8, label: []const u8 }{
+    .{ .pam = "/etc/pam.d/waystep-lock-fingerprint", .service = "waystep-lock-fingerprint", .label = "Unlocking the screen" },
+    .{ .pam = "/etc/pam.d/sudo", .service = "sudo", .label = "sudo in a terminal" },
+    .{ .pam = "/etc/pam.d/polkit-1", .service = "polkit-1", .label = "Administrator prompts" },
 };
+/// `setTouch`'s item for touchid.conf's require_password_after_boot.
+const after_boot_item = use_places.len;
+const uses_title = "Use Touch ID for:";
+const after_boot_label = "Require the password after a restart";
+const touch_hint = "Requiring the password after a restart applies from the next restart. These settings are for everyone who uses the computer, and changing them asks for an administrator's password. Everything else, such as the login screen, takes the password.";
 
 /// The start of the file at `path`, or "" when it can't be read.
 fn readSmall(path: [:0]const u8, buf: []u8) []const u8 {

@@ -43,12 +43,33 @@ pub fn build(b: *std.Build) void {
     for (system_libs) |lib| tc.linkSystemLibrary(lib, .{});
     const c_mod = tc.createModule();
 
+    // The root helper, which the control centre runs with pkexec to read
+    // and set the startup disk and to change where Touch ID works, and
+    // the polkit actions that let pkexec run it, which name it by the
+    // path it is installed at.
+    const helper_path = "libexec/waystep-control-centre-helper";
     const build_options = subst(b, b.path("src/build_options.zig.in"), "build_options.zig", &.{
         .{ "@version@", .{ .text = zon.version } },
         .{ "@pkgdatadir@", deployed(b, pkgdatadir) },
         .{ "@pkgconfdir@", deployed(b, pkgconfdir) },
+        .{ "@helper@", deployed(b, helper_path) },
     });
     const build_options_mod = b.createModule(.{ .root_source_file = build_options });
+    const helper = b.addExecutable(.{
+        .name = "waystep-control-centre-helper",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/helper.zig"),
+            .target = target,
+            .optimize = optimize,
+            .strip = optimize != .debug,
+            .single_threaded = true,
+        }),
+    });
+    b.getInstallStep().dependOn(&b.addInstallArtifact(helper, .{ .dest_dir = .{ .override = .{ .custom = "libexec" } } }).step);
+    const policy = subst(b, b.path("data/org.waystep.control-centre.policy.in"), "org.waystep.control-centre.policy", &.{
+        .{ "@helper@", deployed(b, helper_path) },
+    });
+    b.getInstallStep().dependOn(&b.addInstallFileWithDir(policy, .{ .custom = datadir }, "polkit-1/actions/org.waystep.control-centre.policy").step);
 
     const toolkit = wstk.module("wstk");
     toolkit.addImport("c", c_mod);
