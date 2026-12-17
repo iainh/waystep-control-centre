@@ -58,6 +58,8 @@ pub const Page = struct {
     /// the theme has none.
     icons: std.StringHashMapUnmanaged(?*raster.Image) = .empty,
     generic: ?*raster.Image = null,
+    /// The icon theme's lookup, made for the first device icon.
+    lookup: ?toolkit.icon_theme.Lookup = null,
 
     pub fn init(app: *App) Page {
         const b = gpa.create(bluez.Bluez) catch @panic("out of memory");
@@ -73,9 +75,9 @@ pub const Page = struct {
         if (p.bus.adapters.items.len > 0) p.bus.discover(p.bus.adapters.items[0].path, false);
     }
 
-    /// The icon for BlueZ's icon name `name`: the 32-pixel one of the
-    /// icon theme (hicolor, then Adwaita's legacy PNGs), else a Bluetooth
-    /// icon.
+    /// The icon for BlueZ's icon name `name`: the icon theme's, else
+    /// AdwaitaLegacy's (Adwaita draws most devices only as symbols), else
+    /// a Bluetooth icon.
     fn icon(p: *Page, app: *App, name_: []const u8) ?*raster.Image {
         // BlueZ names speakers and other audio devices "audio-card", which
         // themes draw as a sound card.
@@ -83,24 +85,28 @@ pub const Page = struct {
         if (p.generic == null) p.generic = flatten(raster.loadXpm(gpa, @embedFile("../icons/bluetooth.xpm")) catch null);
         if (name.len == 0) return p.generic;
         if (p.icons.get(name)) |img| return img orelse p.generic;
-        var found: ?*raster.Image = null;
-        var dirs = app.store.systemDataDirs(gpa, "icons");
-        defer {
-            for (dirs.items) |d| gpa.free(d);
-            dirs.deinit(gpa);
-        }
-        search: for ([_][]const u8{ "hicolor", "AdwaitaLegacy" }) |theme| {
-            for ([_]u32{ 32, 48, 24, 64 }) |size| for ([_][]const u8{ "devices", "legacy" }) |ctx| for (dirs.items) |dir| {
-                var buf: [std.fs.max_path_bytes]u8 = undefined;
-                const path = std.fmt.bufPrintSentinel(&buf, "{s}/{s}/{d}x{d}/{s}/{s}.png", .{ dir, theme, size, size, ctx, name }, 0) catch continue;
-                if (c.access(path.ptr, c.R_OK) != 0) continue;
-                found = flatten(raster.loadImage(gpa, path, .{}) catch continue);
-                if (found != null) break :search;
-            };
-        }
+        const st = &app.store;
+        if (p.lookup == null) p.lookup = .init(gpa, st.io, st.env, st.home(), app.icon_theme, &.{"AdwaitaLegacy"});
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const found = if (p.lookup.?.find(name, icon_size, &buf)) |path|
+            flatten(raster.loadImage(gpa, path, .{ .svg_size = 2 * icon_size }) catch null)
+        else
+            null;
         const key = gpa.dupe(u8, name) catch return found orelse p.generic;
         p.icons.put(gpa, key, found) catch gpa.free(key);
         return found orelse p.generic;
+    }
+
+    /// The icon theme changed: device icons are found again.
+    pub fn forgetIcons(p: *Page) void {
+        if (p.lookup) |*l| l.deinit();
+        p.lookup = null;
+        var it = p.icons.iterator();
+        while (it.next()) |e| {
+            gpa.free(e.key_ptr.*);
+            if (e.value_ptr.*) |img| img.release();
+        }
+        p.icons.clearRetainingCapacity();
     }
 
     /// The devices nearby that have told their name, in the order shown,

@@ -47,21 +47,23 @@ const min_cell_w = 96;
 
 const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, apps };
 
-const sections = [_]struct { section: Section, title: []const u8, icon: []const u8 }{
-    .{ .section = .displays, .title = "Displays", .icon = @embedFile("icons/displays.xpm") },
-    .{ .section = .background, .title = "Background", .icon = @embedFile("icons/background.xpm") },
-    .{ .section = .appearance, .title = "Appearance", .icon = @embedFile("icons/appearance.xpm") },
-    .{ .section = .fonts, .title = "Fonts", .icon = @embedFile("icons/fonts.xpm") },
-    .{ .section = .keyboard, .title = "Keyboard", .icon = @embedFile("icons/keyboard.xpm") },
-    .{ .section = .mouse, .title = "Mouse & Touchpad", .icon = @embedFile("icons/mouse.xpm") },
-    .{ .section = .network, .title = "Network", .icon = @embedFile("icons/network.xpm") },
-    .{ .section = .bluetooth, .title = "Bluetooth", .icon = @embedFile("icons/bluetooth.xpm") },
-    .{ .section = .sound, .title = "Sound", .icon = @embedFile("icons/sound.xpm") },
-    .{ .section = .notifications, .title = "Notifications", .icon = @embedFile("icons/notifications.xpm") },
-    .{ .section = .lock, .title = "Screen Lock", .icon = @embedFile("icons/lock.xpm") },
-    .{ .section = .power, .title = "Power", .icon = @embedFile("icons/power.xpm") },
-    .{ .section = .account, .title = "Account", .icon = @embedFile("icons/account.xpm") },
-    .{ .section = .apps, .title = "Default Apps", .icon = @embedFile("icons/apps.xpm") },
+/// Each section's title and icon: the first of `names` the icon theme
+/// draws, else its own `icon`.
+const sections = [_]struct { section: Section, title: []const u8, names: []const []const u8, icon: []const u8 }{
+    .{ .section = .displays, .title = "Displays", .names = &.{ "preferences-desktop-display", "video-display" }, .icon = @embedFile("icons/displays.xpm") },
+    .{ .section = .background, .title = "Background", .names = &.{"preferences-desktop-wallpaper"}, .icon = @embedFile("icons/background.xpm") },
+    .{ .section = .appearance, .title = "Appearance", .names = &.{ "preferences-desktop-theme", "preferences-desktop-appearance" }, .icon = @embedFile("icons/appearance.xpm") },
+    .{ .section = .fonts, .title = "Fonts", .names = &.{"preferences-desktop-font"}, .icon = @embedFile("icons/fonts.xpm") },
+    .{ .section = .keyboard, .title = "Keyboard", .names = &.{ "preferences-desktop-keyboard", "input-keyboard" }, .icon = @embedFile("icons/keyboard.xpm") },
+    .{ .section = .mouse, .title = "Mouse & Touchpad", .names = &.{ "preferences-desktop-peripherals", "input-mouse" }, .icon = @embedFile("icons/mouse.xpm") },
+    .{ .section = .network, .title = "Network", .names = &.{ "preferences-system-network", "network-workgroup" }, .icon = @embedFile("icons/network.xpm") },
+    .{ .section = .bluetooth, .title = "Bluetooth", .names = &.{ "preferences-system-bluetooth", "bluetooth" }, .icon = @embedFile("icons/bluetooth.xpm") },
+    .{ .section = .sound, .title = "Sound", .names = &.{ "preferences-desktop-sound", "multimedia-volume-control" }, .icon = @embedFile("icons/sound.xpm") },
+    .{ .section = .notifications, .title = "Notifications", .names = &.{ "preferences-desktop-notification", "preferences-system-notifications" }, .icon = @embedFile("icons/notifications.xpm") },
+    .{ .section = .lock, .title = "Screen Lock", .names = &.{ "system-lock-screen", "preferences-desktop-screensaver" }, .icon = @embedFile("icons/lock.xpm") },
+    .{ .section = .power, .title = "Power", .names = &.{ "preferences-system-power", "preferences-system-power-management" }, .icon = @embedFile("icons/power.xpm") },
+    .{ .section = .account, .title = "Account", .names = &.{ "preferences-desktop-user", "system-users", "user-info" }, .icon = @embedFile("icons/account.xpm") },
+    .{ .section = .apps, .title = "Default Apps", .names = &.{"preferences-desktop-default-applications"}, .icon = @embedFile("icons/apps.xpm") },
 };
 
 /// The grid's bands, as System Preferences groups its icons: how the
@@ -102,8 +104,10 @@ pub const App = struct {
     /// paint, and how far it is scrolled when the window is shorter.
     page_h: i32 = 0,
     page_top: usize = 0,
-    /// Each section's icon on its band's gray and on a pressed cell's
-    /// highlight.
+    /// The icon theme the section icons come from, each section's icon,
+    /// and the icon on its band's gray and on a pressed cell's highlight.
+    icon_theme: []u8,
+    icon_src: [sections.len]*raster.Image,
     icons: [sections.len][2]*raster.Image,
     displays: Displays,
     background: Background,
@@ -360,12 +364,35 @@ pub const App = struct {
     /// icons shown held on the selection colour.
     pub fn setAccent(app: *App, a: ui.Palette.Accent) void {
         app.ui.theme.palette = .withAccent(a);
-        for (sections, 0..) |s, n| {
-            const img = loadIcon(s.icon, app.ui.theme.palette.selection) catch continue;
+        for (app.icon_src, 0..) |src, n| {
+            const img = onBack(src, app.ui.theme.palette.selection) catch continue;
             app.icons[n][1].release();
             app.icons[n][1] = img;
         }
         app.redraw();
+    }
+
+    /// Loads the section icons from the icon theme, and flattens them
+    /// onto their band's gray and the selection colour `held`, replacing
+    /// the ones loaded before unless this is the `first` time. On an
+    /// error the sections not reached keep their icons.
+    fn loadIcons(app: *App, held: ui.Color, first: bool) !void {
+        const st = &app.store;
+        var lookup: toolkit.icon_theme.Lookup = .init(gpa, st.io, st.env, st.home(), app.icon_theme, &.{});
+        defer lookup.deinit();
+        for (sections, 0..) |s, n| {
+            const src = try sectionIcon(&lookup, s.names, s.icon);
+            errdefer src.release();
+            const on_band = try onBack(src, band_backs[bandOf(s.section) % 2]);
+            errdefer on_band.release();
+            const on_held = try onBack(src, held);
+            if (!first) {
+                app.icon_src[n].release();
+                for (app.icons[n]) |img| img.release();
+            }
+            app.icon_src[n] = src;
+            app.icons[n] = .{ on_band, on_held };
+        }
     }
 
     pub fn redraw(app: *App) void {
@@ -385,11 +412,18 @@ pub const App = struct {
         app.redraw();
     }
 
-    /// GTK's settings changed, perhaps the font.
+    /// GTK's settings changed, perhaps the font or the icon theme.
     fn onGtkSettings(ctx: *anyopaque, _: i32) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         const st = &app.store;
         if (app.gtk.changed(gpa, st.io, st.env, st.home())) app.reloadFonts();
+        const theme = toolkit.icon_theme.userTheme(gpa, st.io, st.env, st.home()) catch return;
+        if (std.mem.eql(u8, theme, app.icon_theme)) return gpa.free(theme);
+        gpa.free(app.icon_theme);
+        app.icon_theme = theme;
+        app.loadIcons(app.ui.theme.palette.selection, false) catch {};
+        app.bluetooth.forgetIcons();
+        app.redraw();
     }
 
     fn pass(app: *App) !void {
@@ -564,10 +598,20 @@ pub const App = struct {
     }
 };
 
-/// An XPM icon flattened onto `back`.
-fn loadIcon(data: []const u8, back: ui.Color) !*raster.Image {
-    const icon = try raster.loadXpm(gpa, data);
-    defer icon.release();
+/// The first of `names` the icon theme draws, picked for the grid's size
+/// and drawn at twice it, when it is SVG, for screens that scale; else
+/// the section's own XPM `xpm`.
+fn sectionIcon(lookup: *toolkit.icon_theme.Lookup, names: []const []const u8, xpm: []const u8) !*raster.Image {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    for (names) |name| {
+        const path = lookup.find(name, icon_size, &buf) orelse continue;
+        return raster.loadImage(gpa, path, .{ .svg_size = 2 * icon_size }) catch continue;
+    }
+    return raster.loadXpm(gpa, xpm);
+}
+
+/// `icon` flattened onto `back`.
+fn onBack(icon: *raster.Image, back: ui.Color) !*raster.Image {
     const img = try raster.Image.create(gpa, icon.width, icon.height, false);
     raster.clearImage(img, raster.Color.rgb(back.r, back.g, back.b));
     raster.combineImages(img, icon);
@@ -639,7 +683,8 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.lib.* = try toolkit.font.Library.init(gpa, .{});
     app.gtk = .init(gpa, init.io, init.environ_map, app.store.home());
     app.current = start;
-    for (sections, 0..) |s, n| app.icons[n] = .{ try loadIcon(s.icon, band_backs[bandOf(s.section) % 2]), try loadIcon(s.icon, ui.Palette.withAccent(accent).selection) };
+    app.icon_theme = try toolkit.icon_theme.userTheme(gpa, init.io, init.environ_map, app.store.home());
+    try app.loadIcons(ui.Palette.withAccent(accent).selection, true);
     app.timer_fd = c.timerfd_create(c.CLOCK_MONOTONIC, c.TFD_CLOEXEC | c.TFD_NONBLOCK);
     app.ticking = false;
     app.ready = false;
