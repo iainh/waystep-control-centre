@@ -30,6 +30,10 @@ const Sound = @import("pages/sound.zig").Page;
 const Bluetooth = @import("pages/bluetooth.zig").Page;
 const Network = @import("pages/network.zig").Page;
 const Power = @import("pages/power.zig").Page;
+const DateTime = @import("pages/datetime.zig").Page;
+const About = @import("pages/about.zig").Page;
+const Users = @import("pages/users.zig").Page;
+const sysbus = @import("sysbus.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -45,7 +49,7 @@ const band_backs = [2]ui.Color{ .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 }, .{ .r = 0x
 const icon_size = 48;
 const min_cell_w = 96;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, about, apps };
 
 /// Each section's title and icon: the first of `names` the icon theme
 /// draws, else its own `icon`.
@@ -63,6 +67,9 @@ const sections = [_]struct { section: Section, title: []const u8, names: []const
     .{ .section = .lock, .title = "Screen Lock", .names = &.{ "system-lock-screen", "preferences-desktop-screensaver" }, .icon = @embedFile("icons/lock.xpm") },
     .{ .section = .power, .title = "Power", .names = &.{ "preferences-system-power", "preferences-system-power-management" }, .icon = @embedFile("icons/power.xpm") },
     .{ .section = .account, .title = "Account", .names = &.{ "preferences-desktop-user", "system-users", "user-info" }, .icon = @embedFile("icons/account.xpm") },
+    .{ .section = .users, .title = "Users & Groups", .names = &.{ "system-users", "preferences-system-users", "user-group-properties" }, .icon = @embedFile("icons/users.xpm") },
+    .{ .section = .datetime, .title = "Date & Time", .names = &.{ "preferences-system-time", "preferences-system-date-time", "x-office-calendar" }, .icon = @embedFile("icons/datetime.xpm") },
+    .{ .section = .about, .title = "About", .names = &.{ "preferences-system-details", "help-about", "computer" }, .icon = @embedFile("icons/about.xpm") },
     .{ .section = .apps, .title = "Default Apps", .names = &.{"preferences-desktop-default-applications"}, .icon = @embedFile("icons/apps.xpm") },
 };
 
@@ -72,7 +79,7 @@ const bands = [_][]const Section{
     &.{ .appearance, .background, .fonts, .notifications, .lock },
     &.{ .displays, .keyboard, .mouse, .sound, .power },
     &.{ .network, .bluetooth },
-    &.{ .account, .apps },
+    &.{ .account, .users, .datetime, .apps, .about },
 };
 
 fn bandOf(section: Section) usize {
@@ -123,6 +130,12 @@ pub const App = struct {
     lock: Lock,
     power: Power,
     account: Account,
+    users: Users,
+    datetime: DateTime,
+    about: About,
+    /// The system bus, for the pages that talk to timedated, hostnamed
+    /// and AccountsService.
+    sysbus: *sysbus.Bus,
     /// GTK's settings, watched to follow a change to the font.
     gtk: toolkit.gtk_settings.Watcher,
     /// A one-second tick for pages that count down.
@@ -205,7 +218,7 @@ pub const App = struct {
 
     /// Opens a section's page, or the grid for none, once the input pass
     /// that asked ends.
-    fn show(app: *App, section: ?Section) void {
+    pub fn show(app: *App, section: ?Section) void {
         app.going = section;
     }
 
@@ -224,10 +237,14 @@ pub const App = struct {
         app.leavePages();
         app.current = section;
         app.page_top = 0;
-        // The Power page reads the battery each second it shows; no
-        // other page counts down once it is left.
-        app.tick(section == .power);
+        // The Power page reads the battery each second it shows, and
+        // Date & Time's clock ticks; no other page counts down once it
+        // is left.
+        app.tick(section == .power or section == .datetime);
         if (section == .power) app.power.enter();
+        if (section == .datetime) app.datetime.enter();
+        if (section == .about) app.about.enter();
+        if (section == .users) app.users.enter();
         if (app.fade != null) {
             var spec = std.mem.zeroes(c.struct_itimerspec);
             spec.it_value.tv_nsec = 16 * std.time.ns_per_ms;
@@ -374,14 +391,17 @@ pub const App = struct {
 
     /// Loads the section icons from the icon theme, and flattens them
     /// onto their band's gray and the selection colour `held`, replacing
-    /// the ones loaded before unless this is the `first` time. On an
-    /// error the sections not reached keep their icons.
+    /// the ones loaded before unless this is the `first` time. A theme
+    /// icon an earlier section shows is not shown again: Account and
+    /// Users & Groups both offer system-users. On an error the sections
+    /// not reached keep their icons.
     fn loadIcons(app: *App, held: ui.Color, first: bool) !void {
         const st = &app.store;
         var lookup: toolkit.icon_theme.Lookup = .init(gpa, st.io, st.env, st.home(), app.icon_theme, &.{});
         defer lookup.deinit();
+        var used: [sections.len][]const u8 = undefined;
         for (sections, 0..) |s, n| {
-            const src = try sectionIcon(&lookup, s.names, s.icon);
+            const src = try sectionIcon(&lookup, s.names, s.icon, used[0..n], &used[n]);
             errdefer src.release();
             const on_band = try onBack(src, band_backs[bandOf(s.section) % 2]);
             errdefer on_band.release();
@@ -407,6 +427,9 @@ pub const App = struct {
         const f = app.ui.theme.fonts.normal;
         for ([_]*ui.TextField{ &app.fonts.search, &app.bluetooth.field, &app.network.password, &app.lock.command }) |t| t.setFont(f);
         app.account.setFonts(app);
+        app.users.setFonts(app);
+        app.datetime.setFonts(app);
+        app.about.setFonts(app);
         // The page shows the font as it is now, its sample at the new zoom.
         app.fonts.select(app);
         app.redraw();
@@ -517,6 +540,9 @@ pub const App = struct {
             .lock => try app.lock.pass(app, area),
             .power => try app.power.pass(app, area),
             .account => try app.account.pass(app, area),
+            .users => try app.users.pass(app, area),
+            .datetime => try app.datetime.pass(app, area),
+            .about => try app.about.pass(app, area),
             .apps => try app.apps.pass(app, area),
         }
     }
@@ -572,6 +598,14 @@ pub const App = struct {
         app.account.wake();
         app.bluetooth.bus.ready();
         app.network.bus.ready();
+        app.sysbus.ready();
+        app.win.redraw();
+    }
+
+    /// timedated, hostnamed or AccountsService sent something.
+    fn onSysbus(ctx: *anyopaque, _: i32) void {
+        const app: *App = @ptrCast(@alignCast(ctx));
+        app.sysbus.ready();
         app.win.redraw();
     }
 
@@ -600,12 +634,17 @@ pub const App = struct {
 
 /// The first of `names` the icon theme draws, picked for the grid's size
 /// and drawn at twice it, when it is SVG, for screens that scale; else
-/// the section's own XPM `xpm`.
-fn sectionIcon(lookup: *toolkit.icon_theme.Lookup, names: []const []const u8, xpm: []const u8) !*raster.Image {
+/// the section's own XPM `xpm`. Names in `taken` are passed over; the
+/// name drawn, or "", goes in `name_out`.
+fn sectionIcon(lookup: *toolkit.icon_theme.Lookup, names: []const []const u8, xpm: []const u8, taken: []const []const u8, name_out: *[]const u8) !*raster.Image {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
-    for (names) |name| {
+    name_out.* = "";
+    next: for (names) |name| {
+        for (taken) |t| if (std.mem.eql(u8, t, name)) continue :next;
         const path = lookup.find(name, icon_size, &buf) orelse continue;
-        return raster.loadImage(gpa, path, .{ .svg_size = 2 * icon_size }) catch continue;
+        const img = raster.loadImage(gpa, path, .{ .svg_size = 2 * icon_size }) catch continue;
+        name_out.* = name;
+        return img;
     }
     return raster.loadXpm(gpa, xpm);
 }
@@ -643,11 +682,12 @@ pub fn fontConfig(store: *Store) ui.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|about|apps]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
         \\mouse and touchpad, network, Bluetooth, sound, notifications,
-        \\screen lock, power, your account and default applications.
+        \\screen lock, power, your account, users, date and time, default
+        \\applications, and says what the computer is.
         \\
     , .{});
     return 1;
@@ -721,16 +761,23 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.power = Power.init(app);
     app.power.open(app);
     app.account = Account.init(app);
+    app.sysbus = try gpa.create(sysbus.Bus);
+    app.sysbus.* = .{};
+    app.sysbus.open(app.wake_fd);
+    app.users = Users.init(app);
+    app.datetime = DateTime.init(app);
+    app.about = About.init(app);
     // Laid out again, now the pages can say how wide they need to be.
     app.ready = true;
     try app.fitFonts();
     app.disp.watch(app.gtk.fd, app, App.onGtkSettings);
     app.disp.watch(app.timer_fd, app, App.onTick);
-    if (start == .power) app.tick(true);
+    if (start == .power or start == .datetime) app.tick(true);
     app.disp.watch(app.wake_fd, app, App.onWake);
     app.disp.watch(app.anim_fd, app, App.onAnim);
     app.disp.watch(app.network.bus.fd, app, App.onNetworkManager);
     app.disp.watch(app.bluetooth.bus.fd, app, App.onBluez);
+    if (app.sysbus.fd >= 0) app.disp.watch(app.sysbus.fd, app, App.onSysbus);
     app.disp.run();
     return 0;
 }
@@ -750,4 +797,8 @@ test {
     _ = @import("fprint.zig");
     _ = @import("pages/account.zig");
     _ = @import("preview.zig");
+    _ = @import("sysbus.zig");
+    _ = @import("pages/datetime.zig");
+    _ = @import("pages/about.zig");
+    _ = @import("pages/users.zig");
 }

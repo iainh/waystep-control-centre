@@ -26,12 +26,15 @@ as they are made.
 | Screen Lock | When the screen blanks (`ScreenBlankDelay`) and whether it dims first (`ScreenDim`), whether and how long after blanking it locks (`ScreenLock`, `ScreenLockDelay`), locking before sleep (`LockOnSuspend`) and the locker program (`LockCommand`, waystep-lock by default), with a warning when it isn't installed. Lock Now locks at once through logind. |
 | Power | The battery's charge, what it is doing and the time left, and how much of its original charge it holds, from UPower; Preserve Battery Health, UPower's charge limit, where the battery supports one; the power mode (Performance, Balanced, Power Saver) when power-profiles-daemon runs, and whether low battery switches to Power Saver (`PowerSaverOnLowBattery`); the battery levels WayStep warns at and what it does when the battery is nearly empty (`LowBatteryLevel`, `CriticalBatteryLevel`, `CriticalBatteryAction`); how long without input before the computer suspends, on battery and plugged in (`SuspendOnBatteryDelay`, `SuspendOnACDelay`); and what the power button and closing the lid do (`PowerButtonAction`, `LidCloseAction`): suspend, hibernate where the computer can, shut down, lock the screen or nothing. |
 | Account | The picture the login screen shows, chosen from WayStep's account pictures or any picture, cropped square to at most 256 pixels and kept as `~/.face`, readable by anyone so the login screen can show it; the full name, through AccountsService; and the password, through `passwd`, which asks PAM to check the current password and the new one's strength. With a fingerprint reader, such as a Mac's Touch ID, the fingerprints fprintd keeps for you: adding one, following the reader's steps, and removing one, which ask polkit and so the polkit agent for your password. It also says where Touch ID works, from the PAM services that use `pam_fprintd`, and whether it needs the password after a restart, from Aurora's `/etc/aurora/touchid.conf`; an administrator changes those. Without AccountsService the full name shows but can't be changed here; with it the picture goes to AccountsService too, which GNOME's and KDE's login screens read. |
+| Users & Groups | The people who use the computer, from AccountsService, with their pictures, full names and whether each is an administrator or a standard user; adding a user, with a full name, an account name offered from it, a type and a password, which AccountsService is given as a crypt(3) hash made with libcrypt, as GNOME's Users panel gives it; deleting a user, keeping or deleting their home folder; and making another user an administrator or a standard user. It won't delete your own account or make the only administrator a standard user, and your own picture, name and password stay on the Account page, which a button opens. |
+| Date & Time | The date and time, ticking, and the time zone, through systemd-timedated: setting the time automatically from the network, where timedated can; the date and time typed in when it is off; and the time zone, chosen from timedated's list with a search. They apply to everyone who uses the computer. |
+| About | What the computer is, as macOS's About This Mac says: its model, processor, memory, operating system and kernel, from systemd-hostnamed and, where it says nothing, the firmware and `/proc`; and its name, which sets hostnamed's pretty name and a hostname made from it of lowercase letters, digits and hyphens, the name the network and the login screen's title bar show. |
 
 It writes the defaults domains with the same code as WayStep's
 `waystep-wdwrite`, `waystep-setbg` and `waystep-setstyle`, and a running
 WayStep applies the change at once.
 
-`--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|apps` opens on a section.
+`--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|about|apps` opens on a section.
 
 ## Building
 
@@ -41,8 +44,14 @@ uses a checkout instead) and which provides the immediate-mode
 widgets, fonts, raster images, defaults domains and themes, and reads
 one protocol from a WayStep source tree beside it (`../waystep`).
 Beyond their requirements it needs
-`wayland-client` and `wayland-protocols`. At run time the Account page
-uses AccountsService, if it is installed, to change the full name.
+`wayland-client`, `wayland-protocols` and libxcrypt. At run time the
+Account page uses AccountsService, if it is installed, to change the full
+name; Users & Groups needs it, and Date & Time and About need
+systemd-timedated and systemd-hostnamed.
+
+Changes to users, the date, time and time zone and the computer's name
+ask polkit, so the session's polkit agent asks for an administrator's
+password. A prompt dismissed leaves the page as it was.
 
 ```sh
 zig build -Doptimize=ReleaseSafe --prefix /usr/local install

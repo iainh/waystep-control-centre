@@ -5,6 +5,8 @@ const wstk_build = @import("wstk");
 const system_libs = [_][]const u8{
     "dbus-1",
     "libpulse",
+    // crypt(3), for a new user's password on the Users & Groups page.
+    "libxcrypt",
 };
 
 pub fn build(b: *std.Build) void {

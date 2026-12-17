@@ -7,5 +7,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <dbus/dbus.h>
+#include <time.h>
+#include <stdlib.h>
+#include <crypt.h>
+#include <sys/utsname.h>
 #include <pulse/pulseaudio.h>
 #include "wlr-output-management-unstable-v1-client-protocol.h"
