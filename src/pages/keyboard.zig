@@ -3,7 +3,12 @@
 //! XKB describes (rules/evdev.lst), with the keys that switch between
 //! them; what Caps Lock does and which key is Compose; and how held keys
 //! repeat. WayStep compiles the keymap from KeyboardLayouts and
-//! KeyboardOptions; XKB options this page does not set are kept.
+//! KeyboardOptions; XKB options this page does not set are kept. On a
+//! computer with a lit keyboard, as macOS's Keyboard settings do, it also
+//! sets the backlight's brightness (KeyboardBacklight), whether the light
+//! sensor lights it only in low light (KeyboardBacklightAuto, where there
+//! is a sensor), and how long without input before it turns off
+//! (KeyboardBacklightIdleDelay).
 
 const std = @import("std");
 const toolkit = @import("toolkit");
@@ -13,6 +18,7 @@ const Id = ui.Id;
 const Ui = ui.Context;
 const Rect = ui.Rect;
 const App = @import("../main.zig").App;
+const Delays = @import("lock.zig").Delays;
 
 const gpa = std.heap.c_allocator;
 
@@ -112,6 +118,29 @@ const option_groups = [_]OptionGroup{
 const num_lock_values = [_][]const u8{ "Unchanged", "On", "Off" };
 const num_lock_names = [_][]const u8{ "Leave as it is", "On", "Off" };
 
+/// KeyboardBacklightIdleDelay's choices, as macOS offers them.
+const backlight_off_values = [_]i32{ 5, 10, 30, 60, 300, 0 };
+const backlight_off_names = [_][]const u8{ "5 seconds", "10 seconds", "30 seconds", "1 minute", "5 minutes", "Never" };
+
+/// Whether `dir` has an entry with `part` in its name that has one of
+/// `files`: a keyboard backlight among the LEDs, or a light sensor among
+/// the IIO devices, as WayStep looks for them.
+fn hasDevice(io: std.Io, dir: []const u8, part: []const u8, files: []const []const u8) bool {
+    var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return false;
+    defer d.close(io);
+    var it = d.iterate();
+    while (it.next(io) catch null) |de| {
+        if (std.mem.indexOf(u8, de.name, part) == null) continue;
+        for (files) |f| {
+            var pb: [512]u8 = undefined;
+            const p = std.fmt.bufPrint(&pb, "{s}/{s}", .{ de.name, f }) catch continue;
+            d.access(io, p, .{}) catch continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Sets `group`'s option among `opts` to `value` ("" for none), keeping
 /// the options other groups and the user set.
 fn setOption(alloc: std.mem.Allocator, opts: *std.ArrayList([]u8), group: OptionGroup, value: []const u8) !void {
@@ -182,16 +211,30 @@ pub const Page = struct {
     repeat: bool,
     delay: f32,
     rate: f32,
+    /// The keyboard has a backlight, and the computer a light sensor.
+    has_backlight: bool,
+    has_sensor: bool,
+    /// Percent.
+    backlight: f32,
+    backlight_auto: bool,
+    backlight_off: Delays = .{ .values = &backlight_off_values, .names = &backlight_off_names },
+    backlight_off_sel: usize = 0,
     status: []const u8 = "",
 
     pub fn init(app: *App) Page {
+        const io = app.store.io;
         var p: Page = .{
             .search = ui.TextField.init(app.ui.theme.fonts.normal, .{ .h = 22 }),
             .repeat = app.store.readBool("KeyRepeat", true),
             .num_lock = app.store.readChoice("NumLock", &num_lock_values, 0),
             .delay = @floatFromInt(std.math.clamp(app.store.readInt("KeyRepeatDelay", 600), 100, 2000)),
             .rate = @floatFromInt(std.math.clamp(app.store.readInt("KeyRepeatRate", 25), 1, 100)),
+            .has_backlight = hasDevice(io, "/sys/class/leds", "kbd_backlight", &.{"brightness"}),
+            .has_sensor = hasDevice(io, "/sys/bus/iio/devices", "", &.{ "in_illuminance_input", "in_illuminance_raw" }),
+            .backlight = @floatFromInt(std.math.clamp(app.store.readInt("KeyboardBacklight", 50), 0, 100)),
+            .backlight_auto = app.store.readBool("KeyboardBacklightAuto", true),
         };
+        p.backlight_off_sel = p.backlight_off.index(app.store.readInt("KeyboardBacklightIdleDelay", 30));
         p.loadLayouts(app);
         readList(app, "KeyboardLayouts", &p.layouts);
         readList(app, "KeyboardOptions", &p.options);
@@ -297,7 +340,8 @@ pub const Page = struct {
         key_rows[0] = try l.formRow(keys_form, "Num Lock");
         key_pops[0] = try l.popUp(key_rows[0].row, &num_lock_names, .{ .expand = true });
 
-        const repeat = try l.group(lower, .{ .expand = true });
+        const right = try l.column(lower, .{ .spacing = .wide, .expand = true });
+        const repeat = try l.group(right, .{ .expand = !p.has_backlight });
         const repeat_check = try l.checkBox(repeat, "Repeat held keys", .{});
         const repeat_form = try l.form(repeat, .{});
         const sliders = [_]struct { label: []const u8, key: []const u8, value: *f32, min: f32, max: f32, unit: []const u8 }{
@@ -313,6 +357,55 @@ pub const Page = struct {
             slider_bars[i] = try l.slider(slider_rows[i].row, .{ .min_width = 4 * u.theme.metrics.line_height });
             slider_values[i] = try l.leaf(slider_rows[i].row, .fixed(value_w), .fixed(u.theme.metrics.small_height), .{ .@"align" = .center });
         }
+
+        // The backlight, below key repeat, where the keyboard has one.
+        const auto_text = "Adjust in low light";
+        const auto_hint = "The light sensor lights it only in a dark room.";
+        const off_hint = "without using the keyboard or mouse.";
+        var off_buf: [8][]const u8 = undefined;
+        const off_items = p.backlight_off.items(&off_buf);
+        const Backlight = struct {
+            group: ui.Layout.Handle,
+            level: ui.Layout.FormRow,
+            bar: ui.Layout.Handle,
+            value: ui.Layout.Handle,
+            auto: ?ui.Layout.Handle = null,
+            auto_hint: ?ui.Layout.Handle = null,
+            off: ui.Layout.FormRow,
+            off_pop: ui.Layout.Handle,
+            off_hint: ui.Layout.Handle,
+        };
+        const backlight: ?Backlight = if (p.has_backlight) blk: {
+            const group = try l.group(right, .{ .expand = true });
+            const form = try l.form(group, .{});
+            const level = try l.formRow(form, "Brightness");
+            const bar = try l.slider(level.row, .{ .min_width = 4 * u.theme.metrics.line_height });
+            const value = try l.leaf(level.row, .fixed(value_w), .fixed(u.theme.metrics.small_height), .{ .@"align" = .center });
+            var auto: ?ui.Layout.Handle = null;
+            var hint: ?ui.Layout.Handle = null;
+            if (p.has_sensor) {
+                const pair = try l.column(group, .{ .spacing = .none });
+                auto = try l.wrapCheckBox(pair, auto_text, .{});
+                const indented = try l.row(pair, .{ .spacing = .none });
+                _ = try l.leaf(indented, .fixed(24), .{}, .{});
+                hint = try l.wrapLabel(indented, auto_hint, .small, .{ .expand = true });
+            }
+            const off_form = try l.form(group, .{ .spacing = .half });
+            const off = try l.formRow(off_form, "Turn off after");
+            const off_pop = try l.popUp(off.row, off_items, .{ .expand = true });
+            const off_hint_row = try l.formRow(off_form, "");
+            break :blk .{
+                .group = group,
+                .level = level,
+                .bar = bar,
+                .value = value,
+                .auto = auto,
+                .auto_hint = hint,
+                .off = off,
+                .off_pop = off_pop,
+                .off_hint = try l.wrapLabel(off_hint_row.row, off_hint, .small, .{ .expand = true }),
+            };
+        } else null;
 
         const status = try l.label(l.root, "", .small, .{});
         l.solve();
@@ -361,6 +454,24 @@ pub const Page = struct {
             const txt = std.fmt.bufPrint(&buf, "{d} {s}", .{ @as(i32, @intFromFloat(@round(s.value.*))), s.unit }) catch "";
             u.label(l.rect(slider_values[i]), txt, .{ .font = small });
             if (u.settingSlider(Id.of(s.key, 0), l.rect(slider_bars[i]), s.value, .{ .min = s.min, .max = s.max })) p.saved(app.store.writeInt(s.key, @intFromFloat(@round(s.value.*))));
+        }
+
+        if (backlight) |b| {
+            u.frameBox(l.rect(b.group), "Backlight");
+            u.label(l.rect(b.level.label), "Brightness", .{});
+            const pct = std.fmt.bufPrint(&buf, "{d}%", .{@as(i32, @intFromFloat(@round(p.backlight)))}) catch "";
+            u.label(l.rect(b.value), pct, .{ .font = small });
+            if (u.settingSlider(Id.of("KeyboardBacklight", 0), l.rect(b.bar), &p.backlight, .{ .min = 0, .max = 100 }))
+                p.saved(app.store.writeInt("KeyboardBacklight", @intFromFloat(@round(p.backlight))));
+            if (b.auto) |h| if (u.checkBox(Id.of("kb-bl-auto", 0), l.rect(h), auto_text, &p.backlight_auto))
+                p.saved(app.store.writeBool("KeyboardBacklightAuto", p.backlight_auto));
+            if (b.auto_hint) |h| u.label(l.rect(h), auto_hint, .{ .font = small, .wrap = true });
+            u.label(l.rect(b.off.label), "Turn off after", .{});
+            if (try u.popUp(Id.of("kb-bl-off", 0), l.rect(b.off_pop), &p.backlight_off_sel, .{ .items = off_items })) if (p.backlight_off_sel < backlight_off_values.len) {
+                p.saved(app.store.writeInt("KeyboardBacklightIdleDelay", backlight_off_values[p.backlight_off_sel]));
+                p.backlight_off_sel = p.backlight_off.index(backlight_off_values[p.backlight_off_sel]);
+            };
+            u.label(l.rect(b.off_hint), off_hint, .{ .font = small, .wrap = true });
         }
 
         const note = if (p.status.len > 0) p.status else "Changes apply at once to every keyboard.";
