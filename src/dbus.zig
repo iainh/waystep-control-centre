@@ -6,6 +6,15 @@ const c = @import("c");
 
 const gpa = std.heap.c_allocator;
 
+/// libdbus's DBusError, which C declares with bitfields that Zig cannot
+/// translate: two strings, the flags in one word, and a pointer.
+pub const Error = extern struct {
+    name: [*c]const u8,
+    message: [*c]const u8,
+    flags: c_uint,
+    padding: ?*anyopaque,
+};
+
 /// The entries of an a{sv} at `it`.
 pub const Props = struct {
     arr: c.DBusMessageIter,

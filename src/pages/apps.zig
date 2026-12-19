@@ -39,6 +39,8 @@ const roles = [_]Role{
 /// An installed application: its desktop file ID and what it declares.
 const Entry = struct {
     id: []const u8,
+    /// The desktop file, which Login Items copies to add it.
+    path: []const u8,
     name: []const u8,
     mime_type: []const u8,
     categories: []const u8,
@@ -191,6 +193,7 @@ pub const Page = struct {
             p.by_id.put(gpa, id, p.entries.items.len) catch continue;
             p.entries.append(gpa, .{
                 .id = id,
+                .path = full,
                 .name = e.name orelse id,
                 .mime_type = e.mime_type,
                 .categories = e.categories,

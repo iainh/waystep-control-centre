@@ -361,21 +361,13 @@ fn stageCount(conn: *c.DBusConnection, path: [:0]const u8) u32 {
     return if (n > 0) @intCast(n) else 0;
 }
 
-/// libdbus's DBusError, which C declares with bitfields that Zig cannot
-/// translate: two strings, the flags in one word, and a pointer.
-const Error = extern struct {
-    name: [*c]const u8,
-    message: [*c]const u8,
-    flags: c_uint,
-    padding: ?*anyopaque,
-};
 
 /// One method call to fprintd, and the error it answered with.
 const Call = struct {
     conn: *c.DBusConnection,
     m: *c.DBusMessage,
     it: c.DBusMessageIter = undefined,
-    err: Error = undefined,
+    err: dbus.Error = undefined,
 
     fn init(conn: *c.DBusConnection, path: [:0]const u8, iface: [:0]const u8, method: [:0]const u8) ?Call {
         var call: Call = .{ .conn = conn, .m = c.dbus_message_new_method_call(service, path.ptr, iface.ptr, method.ptr) orelse return null };

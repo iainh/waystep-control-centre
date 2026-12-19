@@ -34,6 +34,7 @@ const DateTime = @import("pages/datetime.zig").Page;
 const About = @import("pages/about.zig").Page;
 const Users = @import("pages/users.zig").Page;
 const Startup = @import("pages/startup.zig").Page;
+const Login = @import("pages/login.zig").Page;
 const sysbus = @import("sysbus.zig");
 
 const gpa = std.heap.c_allocator;
@@ -50,7 +51,7 @@ const band_backs = [2]ui.Color{ .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 }, .{ .r = 0x
 const icon_size = 48;
 const min_cell_w = 96;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, startup, about, apps };
+const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, startup, about, apps, login };
 
 /// Each section's title and icon: the first of `names` the icon theme
 /// draws, else its own `icon`.
@@ -73,6 +74,7 @@ const sections = [_]struct { section: Section, title: []const u8, names: []const
     .{ .section = .startup, .title = "Startup Disk", .names = &.{ "drive-harddisk-system", "drive-harddisk" }, .icon = @embedFile("icons/startup.xpm") },
     .{ .section = .about, .title = "About", .names = &.{ "preferences-system-details", "help-about", "computer" }, .icon = @embedFile("icons/about.xpm") },
     .{ .section = .apps, .title = "Default Apps", .names = &.{"preferences-desktop-default-applications"}, .icon = @embedFile("icons/apps.xpm") },
+    .{ .section = .login, .title = "Login Items", .names = &.{ "preferences-system-startup", "preferences-system-session" }, .icon = @embedFile("icons/login.xpm") },
 };
 
 /// The grid's bands, as System Preferences groups its icons: how the
@@ -81,7 +83,7 @@ const bands = [_][]const Section{
     &.{ .appearance, .background, .fonts, .notifications, .lock },
     &.{ .displays, .keyboard, .mouse, .sound, .power },
     &.{ .network, .bluetooth },
-    &.{ .account, .users, .datetime, .startup, .apps, .about },
+    &.{ .account, .users, .login, .datetime, .startup, .apps, .about },
 };
 
 fn bandOf(section: Section) usize {
@@ -136,6 +138,7 @@ pub const App = struct {
     datetime: DateTime,
     about: About,
     startup: Startup,
+    login: Login,
     /// The system bus, for the pages that talk to timedated, hostnamed
     /// and AccountsService.
     sysbus: *sysbus.Bus,
@@ -256,6 +259,7 @@ pub const App = struct {
         if (section == .datetime) app.datetime.enter();
         if (section == .about) app.about.enter();
         if (section == .users) app.users.enter();
+        if (section == .login) app.login.enter(app);
         if (app.fade != null) {
             var spec = std.mem.zeroes(c.struct_itimerspec);
             spec.it_value.tv_nsec = 16 * std.time.ns_per_ms;
@@ -446,6 +450,7 @@ pub const App = struct {
         app.users.setFonts(app);
         app.datetime.setFonts(app);
         app.about.setFonts(app);
+        app.login.setFonts(app);
         // The page shows the font as it is now, its sample at the new zoom.
         app.fonts.select(app);
         app.redraw();
@@ -462,6 +467,7 @@ pub const App = struct {
         app.icon_theme = theme;
         app.loadIcons(app.ui.theme.palette.selection, false) catch {};
         app.bluetooth.forgetIcons();
+        app.login.forgetIcons(app);
         app.redraw();
     }
 
@@ -564,6 +570,7 @@ pub const App = struct {
             .about => try app.about.pass(app, area),
             .startup => try app.startup.pass(app, area),
             .apps => try app.apps.pass(app, area),
+            .login => try app.login.pass(app, area),
         }
     }
 
@@ -702,12 +709,13 @@ pub fn fontConfig(store: *Store) ui.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|startup|about|apps]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|startup|about|apps|login]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
         \\mouse and touchpad, network, Bluetooth, sound, notifications,
         \\screen lock, power, your account, users, date and time, the
-        \\startup disk, default applications, and says what the computer is.
+        \\startup disk, default applications and the programs that open at
+        \\login, and says what the computer is.
         \\
     , .{});
     return 1;
@@ -788,6 +796,7 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.datetime = DateTime.init(app);
     app.about = About.init(app);
     app.startup = Startup.init(app);
+    app.login = Login.init(app);
     // Laid out again, now the pages can say how wide they need to be.
     app.ready = true;
     try app.fitFonts();
@@ -824,4 +833,5 @@ test {
     _ = @import("pages/datetime.zig");
     _ = @import("pages/about.zig");
     _ = @import("pages/users.zig");
+    _ = @import("pages/login.zig");
 }
