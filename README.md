@@ -42,8 +42,8 @@ WayStep applies the change at once.
 It builds against [wstk](https://github.com/iainh/wstk), the WayStep Toolkit, which `zig build`
 fetches at the version `build.zig.zon` pins (`zig build --fork=../wstk`
 uses a checkout instead) and which provides the immediate-mode
-widgets, fonts, raster images, defaults domains and themes, and reads
-one protocol from a WayStep source tree beside it (`../waystep`).
+widgets, fonts, raster images, defaults domains and themes, and the
+client code of the wlroots output management protocol.
 Beyond their requirements it needs
 `wayland-client`, `wayland-protocols` and libxcrypt. At run time the
 Account page uses AccountsService, if it is installed, to change the full

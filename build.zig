@@ -12,8 +12,6 @@ const system_libs = [_][]const u8{
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    // wlroots protocols WayStep implements, from its tree.
-    const waystep = b.dependency("waystep", .{ .target = target, .optimize = optimize });
     // wstk, the WayStep Toolkit: widgets, text, raster images, defaults
     // domains and themes, built from its source tree.
     const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
@@ -26,11 +24,6 @@ pub fn build(b: *std.Build) void {
     const pkgdatadir = b.pathJoin(&.{ datadir, "waystep" });
     const pkgconfdir = b.pathJoin(&.{ sysconfdir, "waystep" });
 
-    // The protocol the control centre uses beyond wstk's.
-    const protocols = wstk_build.clientProtocols(b, &.{
-        .{ waystep.path("protocol/wlr-output-management-unstable-v1.xml"), "wlr-output-management-unstable-v1" },
-    });
-
     // One "c" module for the control centre and the toolkit, so both see
     // the same C types.
     const tc = b.addTranslateC(.{
@@ -39,7 +32,6 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     wstk_build.addIncludes(wstk, tc);
-    tc.addIncludePath(protocols.include);
     for (system_libs) |lib| tc.linkSystemLibrary(lib, .{});
     const c_mod = tc.createModule();
 
@@ -86,7 +78,6 @@ pub fn build(b: *std.Build) void {
         },
     });
     for (system_libs) |lib| mod.linkSystemLibrary(lib, .{});
-    for (protocols.glue) |g| mod.addCSourceFile(.{ .file = g });
     const exe = b.addExecutable(.{ .name = "waystep-control-centre", .root_module = mod });
     b.installArtifact(exe);
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(b.path("data/waystep-control-centre.desktop"), .{ .custom = datadir }, "applications/waystep-control-centre.desktop").step);
