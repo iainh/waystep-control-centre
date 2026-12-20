@@ -6,7 +6,8 @@
 //! the screen cannot show undoes itself. Keeping it saves every display's
 //! mode, position, scale and on or off state in WayStep's OutputLayout,
 //! under its make, model and serial number, so it follows the monitor to
-//! another connector.
+//! another connector. The primary display, which output management does
+//! not carry, is OutputLayout's Primary; choosing only it saves it at once.
 
 const std = @import("std");
 const toolkit = @import("toolkit");
@@ -58,6 +59,9 @@ pub const Page = struct {
     countdown: i32 = 0,
     drag: ?Drag = null,
     status: []const u8 = "",
+    /// The head OutputLayout makes Primary, as chosen on the page; null
+    /// when none is, and WayStep takes the first.
+    primary: ?usize = null,
 
     const Drag = struct { index: usize, off_x: f64, off_y: f64, view: View, moved: bool = false };
 
@@ -76,6 +80,31 @@ pub const Page = struct {
     fn readCurrent(o: *Outputs, list: *std.ArrayList(Setting)) void {
         list.clearRetainingCapacity();
         for (o.heads.items) |h| list.append(gpa, .{ .enabled = h.enabled, .mode = h.current, .x = h.x, .y = h.y, .scale = h.scale }) catch {};
+    }
+
+    /// The head whose OutputLayout entry says Primary = YES, looked up
+    /// as WayStep does: under its identity, else its connector's name.
+    fn readPrimary(app: *App, o: *Outputs) ?usize {
+        const v = app.store.read("WindowMaker", "OutputLayout") orelse return null;
+        defer v.release();
+        if (!v.isDictionary()) return null;
+        for (o.heads.items, 0..) |h, i| {
+            const key = h.id() catch continue;
+            defer gpa.free(key);
+            const e = v.getStr(key) orelse v.getStr(h.name) orelse continue;
+            if (!e.isDictionary()) continue;
+            const text = (e.getStr("Primary") orelse continue).getString() orelse continue;
+            if (std.ascii.eqlIgnoreCase(text, "YES") or std.ascii.eqlIgnoreCase(text, "Y") or std.ascii.eqlIgnoreCase(text, "TRUE") or std.mem.eql(u8, text, "1")) return i;
+        }
+        return null;
+    }
+
+    /// The head chosen as primary on the page, while it is on. Without one
+    /// WayStep makes the first display in its layout primary, which output
+    /// management does not show, so no display is marked.
+    fn shownPrimary(p: *const Page) ?usize {
+        if (p.primary) |i| if (i < p.pending.items.len and p.pending.items[i].enabled) return i;
+        return null;
     }
 
     /// Leaving the page undoes a change still waiting to be kept.
@@ -102,6 +131,11 @@ pub const Page = struct {
     fn apply(p: *Page, app: *App) void {
         const o = p.outputs orelse return;
         readCurrent(o, &p.previous);
+        // Only the primary display changed: nothing to try out first.
+        const same = p.previous.items.len == p.pending.items.len and for (p.previous.items, p.pending.items) |a, b| {
+            if (!std.meta.eql(a, b)) break false;
+        } else true;
+        if (same) return p.keep(app);
         o.apply(p.pending.items);
         p.countdown = keep_seconds;
         p.status = "";
@@ -122,11 +156,16 @@ pub const Page = struct {
             break :blk PropList.createDictionary(gpa) catch return;
         };
         defer dict.release();
-        for (o.heads.items, p.pending.items) |h, s| {
+        // One primary display: a display not plugged in stops being it.
+        if (p.primary != null) {
+            var it = dict.iterator();
+            while (it.next()) |e| if (e.value.isDictionary()) e.value.removeStr("Primary");
+        }
+        for (o.heads.items, p.pending.items, 0..) |h, s, i| {
             if (h.name.len == 0) continue;
             const key = h.id() catch continue;
             defer gpa.free(key);
-            const text = entryText(h, s) catch continue;
+            const text = entryText(h, s, p.primary == i) catch continue;
             defer gpa.free(text);
             const v = toolkit.proplist.parse(gpa, text, null) catch continue;
             defer v.release();
@@ -161,6 +200,7 @@ pub const Page = struct {
                 };
             }
             readCurrent(o, &p.pending);
+            p.primary = readPrimary(app, o);
             p.edited = false;
         }
         o.changed = false;
@@ -483,6 +523,7 @@ pub const Page = struct {
         display: ?struct { row: FormRow, pop: Handle } = null,
         description: ?Handle = null,
         on: ?Handle = null,
+        primary: ?Handle = null,
         size: ?struct { row: FormRow, pop: Handle } = null,
         rate: ?struct { row: FormRow, pop: Handle } = null,
         scale: ?struct { row: FormRow, pop: Handle, looks: Handle } = null,
@@ -514,6 +555,11 @@ pub const Page = struct {
         if (p.countdown == 0 and (others_on or !s.enabled)) {
             const r = try l.formRow(form, "");
             h.on = try l.checkBox(r.row, "Use this display", .{ .@"align" = .start });
+        }
+        // Which display is primary, when more than one is on.
+        if (p.countdown == 0 and s.enabled and others_on) {
+            const r = try l.formRow(form, "");
+            h.primary = try l.checkBox(r.row, "Primary display", .{ .@"align" = .start });
         }
         if (s.enabled) {
             const r = try l.formRow(form, "Resolution");
@@ -588,6 +634,14 @@ pub const Page = struct {
                 p.edited = true;
             }
         }
+        if (items.primary) |box| {
+            // Choosing another display is how this one stops being it.
+            var on = p.shownPrimary() == c.index;
+            if (u.checkBox(Id.of("disp-primary", 0), l.rect(box), "Primary display", &on) and on) {
+                p.primary = c.index;
+                p.edited = true;
+            }
+        }
         if (items.size) |r| {
             u.label(l.rect(r.row.label), "Resolution", .{});
             var size_index = c.size_index;
@@ -631,6 +685,7 @@ pub const Page = struct {
         if (items.status) |st| u.label(l.rect(st), p.status, .{ .font = u.theme.small, .wrap = true });
         if (items.reset) |b| if (u.button(Id.of("disp-reset", 0), l.rect(b), "Reset", .{ .enabled = p.edited })) {
             readCurrent(o, &p.pending);
+            p.primary = readPrimary(app, o);
             p.edited = false;
         };
         if (items.apply) |b| if (u.button(Id.of("disp-apply", 0), l.rect(b), "Apply", .{ .enabled = p.edited })) p.apply(app);
@@ -638,7 +693,7 @@ pub const Page = struct {
 };
 
 /// A display's OutputLayout entry as property list text.
-fn entryText(h: *const Head, s: Setting) ![]u8 {
+fn entryText(h: *const Head, s: Setting, primary: bool) ![]u8 {
     if (!s.enabled) return gpa.dupe(u8, "{ Enabled = NO; }");
     const m = s.mode orelse h.current;
     var mode_buf: [64]u8 = undefined;
@@ -649,7 +704,7 @@ fn entryText(h: *const Head, s: Setting) ![]u8 {
             try std.fmt.bufPrint(&mode_buf, "Mode = \"{d}x{d}\"; ", .{ mm.width, mm.height }))
     else
         "";
-    return std.fmt.allocPrint(gpa, "{{ Enabled = YES; {s}Position = \"{d},{d}\"; Scale = \"{d}\"; }}", .{ mode, s.x, s.y, s.scale });
+    return std.fmt.allocPrint(gpa, "{{ Enabled = YES; {s}Position = \"{d},{d}\"; Scale = \"{d}\"; {s}}}", .{ mode, s.x, s.y, s.scale, if (primary) "Primary = YES; " else "" });
 }
 
 fn preferredMode(h: *const Head) ?*Mode {
