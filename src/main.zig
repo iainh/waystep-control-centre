@@ -245,7 +245,7 @@ pub const App = struct {
             if (ui.Paint.init(gpa, @intCast(app.win.width), @intCast(app.win.height), app.win.scale(), &app.cache)) |p| {
                 app.fade = .{ .old = p, .from_h = app.win.height, .start = now() };
                 const old = &app.fade.?.old;
-                old.flush(paint(app, old));
+                _ = paint(app, old);
             } else |_| {}
         }
         app.leavePages();
@@ -308,8 +308,8 @@ pub const App = struct {
     /// of it, where they meet: the same width, top-aligned.
     fn blendOld(p: *ui.Paint, old: *const ui.Paint, alpha: f32) void {
         if (p.scale != old.scale or p.deviceWidth() != old.deviceWidth()) return;
-        const dst = if (p.scale == 1) p.pixels else p.device;
-        const src = if (old.scale == 1) old.pixels else old.device;
+        const dst = p.pixels;
+        const src = old.pixels;
         const n = @min(dst.len, src.len);
         const k: u16 = @intFromFloat(@round(alpha * 256));
         const V = 32;
