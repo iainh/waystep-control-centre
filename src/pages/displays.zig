@@ -150,10 +150,16 @@ pub const Page = struct {
             return;
         };
         if (p.pending.items.len != o.heads.items.len or (o.changed and !p.edited and p.countdown == 0 and p.drag == null)) {
-            // Start on the display at the top left.
-            if (p.pending.items.len != o.heads.items.len) for (o.heads.items, 0..) |h, i| {
-                if (h.enabled and h.x == 0 and h.y == 0) p.selected = i;
-            };
+            // Start on the display in use nearest the top left; one that
+            // is off has nothing to show.
+            if (p.pending.items.len != o.heads.items.len) {
+                var best: ?*const Head = null;
+                for (o.heads.items, 0..) |h, i| if (h.enabled) {
+                    if (best) |b| if (h.y > b.y or (h.y == b.y and h.x >= b.x)) continue;
+                    best = h;
+                    p.selected = i;
+                };
+            }
             readCurrent(o, &p.pending);
             p.edited = false;
         }
@@ -390,7 +396,9 @@ pub const Page = struct {
         var names: std.ArrayList([]const u8) = .empty;
 
         // Which display, when there are several.
-        if (o.heads.items.len > 1) for (o.heads.items) |hh| try names.append(alloc, try std.fmt.allocPrint(alloc, "{s}  {s}", .{ hh.name, hh.description }));
+        if (o.heads.items.len > 1) for (o.heads.items, p.pending.items) |hh, ss| {
+            try names.append(alloc, try std.fmt.allocPrint(alloc, "{s}  {s}{s}", .{ hh.name, hh.description, if (ss.enabled) "" else " (off)" }));
+        };
         const displays = try names.toOwnedSlice(alloc);
 
         // Resolution: each size once.
