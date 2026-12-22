@@ -313,8 +313,8 @@ pub const Page = struct {
         const missing_box = try l.column(avail_stack, .{ .inset = .{ .px = 8 } });
         const missing = try l.wrapLabel(missing_box, missing_note, .small, .{});
 
-        const used_buttons = try l.row(halves, .{ .spacing = .half });
-        const remove = try l.button(used_buttons, "Remove", .{});
+        const used_buttons = try l.row(halves, .{ .spacing = .half, .homogeneous = true });
+        const remove = try l.button(used_buttons, "Remove", .{ .stretch = 1 });
         const up = try l.button(used_buttons, "Up", .{ .stretch = 1 });
         const down = try l.button(used_buttons, "Down", .{ .stretch = 1 });
         const add_row = try l.row(halves, .{});
