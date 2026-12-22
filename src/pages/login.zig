@@ -651,7 +651,7 @@ pub const Page = struct {
         const intro_label = try l.wrapLabel(items_group, intro, .small, .{});
         const item_list = try l.leaf(items_group, .{ .min = 12 * u.theme.metrics.line_height }, .{ .min = 3 * row_h + 4, .pref = 7 * row_h + 4 }, .{ .expand = true });
         var detail_buf: [320]u8 = undefined;
-        const detail = if (sel) |it| shownCommand(&detail_buf, it.exec) else if (p.items.items.len == 0) "Nothing opens at login." else "";
+        const detail = if (sel) |it| shownCommand(&detail_buf, it.exec) else "";
         const detail_label = try l.wrapLabel(items_group, detail, .small, .{});
         const buttons = try l.row(items_group, .{ .spacing = .half });
         const add = try l.button(buttons, "Add\u{2026}", .{ .min_width = 96 });
@@ -702,6 +702,7 @@ pub const Page = struct {
         u.label(l.rect(intro_label), intro, .{ .font = small, .wrap = true });
         const lr = l.rect(item_list);
         const res = u.list(Id.of("li-items", 0), lr, p.items.items.len, &p.item_list, Ui.delegate(p, drawItem), .{ .row_height = row_h });
+        if (p.items.items.len == 0) u.label(.{ .x = lr.x, .y = lr.y + @divTrunc(lr.h - u.theme.metrics.line_height, 2), .w = lr.w, .h = u.theme.metrics.line_height }, "Nothing opens at login.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
         if (res.clicked and onCheck(u, lr, p.items.items.len, row_h)) if (p.item_list.selected) |i| p.setOn(app, i, !p.items.items[i].on);
         u.label(l.rect(detail_label), detail, .{ .font = small, .wrap = true, .color = u.theme.palette.dark_gray });
         if (u.button(Id.of("li-add", 0), l.rect(add), "Add\u{2026}", .{ .enabled = !p.adding })) {
