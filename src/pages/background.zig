@@ -565,12 +565,13 @@ pub const Page = struct {
     }
 
     /// The colour wells, the gradient's direction and the palette. The
-    /// gradient's are laid out for a colour too, so the palette stays put.
+    /// gradient's are laid out for a colour too, so the palette stays put,
+    /// its swatches sharing the width left to the page's edge.
     const ColourItems = struct { names: [2]Handle, wells: [2]Handle, direction: [2]Handle, palette: Handle, swatches: [palette.len]Handle };
 
     fn addColours(p: *Page, l: *ui.Layout, parent: Handle) !ColourItems {
         var h: ColourItems = undefined;
-        const body = try l.row(parent, .{ .spacing = .wide, .@"align" = .start });
+        const body = try l.row(parent, .{ .spacing = .wide });
         const left = try l.column(body, .{ .spacing = .wide });
         const wells_row = try l.row(left, .{ .spacing = .wide, .@"align" = .start });
         const names = [_][]const u8{ if (p.spec.kind == .gradient) "From" else "Colour", "To" };
@@ -581,9 +582,9 @@ pub const Page = struct {
         }
         const c = try l.column(left, .{ .spacing = .{ .px = 2 }, .@"align" = .start });
         h.direction = .{ try l.label(c, "Direction", .small, .{}), try l.popUp(c, &direction_names, .{ .min_width = 124 }) };
-        h.palette = try l.group(body, .{});
-        const g = try l.grid(h.palette, 8, .{ .spacing = .{ .px = 4 } });
-        for (&h.swatches) |*s| s.* = try l.leaf(g, .fixed(34), .fixed(34), .{});
+        h.palette = try l.group(body, .{ .expand = true, .@"align" = .start });
+        const g = try l.grid(h.palette, 8, .{ .spacing = .{ .px = 4 }, .homogeneous = true });
+        for (&h.swatches) |*s| s.* = try l.leaf(g, .{ .min = 34, .pref = 34 }, .fixed(34), .{ .expand = true });
         return h;
     }
 
