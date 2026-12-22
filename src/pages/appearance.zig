@@ -572,7 +572,10 @@ pub const Page = struct {
         l.solve();
 
         // Painted and handled.
-        const res = u.list(Id.of("theme-list", 0), l.rect(theme_list), p.entries.items.len, &p.list, Ui.delegate(p, drawRow), .{});
+        // Whole rows only: the room left rarely holds an exact number.
+        var list_r = l.rect(theme_list);
+        list_r.h -= @mod(list_r.h - 4, u.theme.metrics.row_height);
+        const res = u.list(Id.of("theme-list", 0), list_r, p.entries.items.len, &p.list, Ui.delegate(p, drawRow), .{});
         if (res.clicked) if (p.list.selected) |i| {
             p.status = "";
             p.build(app, &p.entries.items[i]);
