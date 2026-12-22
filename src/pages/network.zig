@@ -105,7 +105,7 @@ pub const Page = struct {
         const off = if (!p.bus.wifi_hardware) try l.label(top, off_text, .normal, .{ .expand = true, .min_width = 0 }) else null;
         // In from the switch, as what it shows depends on it.
         const status_row = try l.row(g, .{ .spacing = .none });
-        _ = try l.leaf(status_row, .fixed(24), .{}, .{});
+        _ = try l.leaf(status_row, .fixed(App.noteIndent(u)), .{}, .{});
         const status = try l.label(status_row, "", .small, .{ .expand = true });
         const rows = try l.leaf(g, .{}, .{ .min = rowH(u) }, .{ .expand = true });
         return .{ .group = g, .check = check, .off = off, .status = status, .rows = rows };

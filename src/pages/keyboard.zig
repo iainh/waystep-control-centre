@@ -387,7 +387,7 @@ pub const Page = struct {
                 const pair = try l.column(group, .{ .spacing = .none });
                 auto = try l.wrapCheckBox(pair, auto_text, .{});
                 const indented = try l.row(pair, .{ .spacing = .none });
-                _ = try l.leaf(indented, .fixed(24), .{}, .{});
+                _ = try l.leaf(indented, .fixed(App.noteIndent(u)), .{}, .{});
                 hint = try l.wrapLabel(indented, auto_hint, .small, .{ .expand = true });
             }
             const off_form = try l.form(group, .{ .spacing = .half });

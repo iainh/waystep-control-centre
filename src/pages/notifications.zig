@@ -61,7 +61,7 @@ pub const Page = struct {
             const pair = try l.column(shown, .{ .spacing = .none });
             checks[i] = try l.checkBox(pair, name, .{});
             const indented = try l.row(pair, .{ .spacing = .none });
-            _ = try l.leaf(indented, .fixed(24), .{}, .{});
+            _ = try l.leaf(indented, .fixed(App.noteIndent(u)), .{}, .{});
             hints[i] = try l.wrapLabel(indented, hint, .small, .{ .expand = true });
         }
 

@@ -184,7 +184,7 @@ pub const Page = struct {
             if (b.threshold_supported) {
                 limit_check = try l.wrapCheckBox(g, "Preserve battery health", .{});
                 const indented = try l.row(g, .{ .spacing = .none });
-                _ = try l.leaf(indented, .fixed(24), .{}, .{});
+                _ = try l.leaf(indented, .fixed(App.noteIndent(u)), .{}, .{});
                 limit_label = try l.wrapLabel(indented, limit_hint, .small, .{ .expand = true });
             }
             break :blk g;

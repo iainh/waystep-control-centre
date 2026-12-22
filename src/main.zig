@@ -178,6 +178,13 @@ pub const App = struct {
         return .{ .x = 20, .y = top, .w = app.page_w - 40, .h = app.height - top - 16 };
     }
 
+    /// How far in from a check box a note about it is, so the note's text
+    /// starts where the box's label does.
+    pub fn noteIndent(u: *const Ui) i32 {
+        // Less the room the label's width has around its text.
+        return u.checkWidth("") - 8;
+    }
+
     /// Sizes the toolbar for its button, and the grid's cells for their
     /// titles in the system font: wide enough for the widest word, and
     /// tall enough for the icon and two lines. The page keeps its width

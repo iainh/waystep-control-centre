@@ -216,7 +216,7 @@ pub const Page = struct {
             visible = try l.wrapCheckBox(adapter, vis_text, .{});
         } else {
             const indented = try l.row(adapter, .{ .spacing = .none });
-            _ = try l.leaf(indented, .fixed(24), .{}, .{});
+            _ = try l.leaf(indented, .fixed(App.noteIndent(u)), .{}, .{});
             off = try l.wrapLabel(indented, off_note, .small, .{ .expand = true });
         }
 

@@ -120,7 +120,7 @@ pub const Page = struct {
         const lock_group = try l.group(l.root, .{ .expand = true });
         const auto = try l.wrapCheckBox(lock_group, "Lock the screen automatically", .{});
         const delay_row = try l.row(lock_group, .{ .spacing = .half });
-        const indent = 24;
+        const indent = App.noteIndent(u);
         _ = try l.leaf(delay_row, .fixed(indent - @divTrunc(u.theme.metrics.item_spacing, 2)), .{}, .{});
         const delay_label = try l.label(delay_row, "Lock", .normal, .{ .min_width = u.labelWidth(null, blank_text) - indent });
         const delay_pop = try l.popUp(delay_row, lock_items, .{ .min_width = 180 });
