@@ -284,7 +284,11 @@ pub const Page = struct {
             const sec = nm.security(ap);
             const y = row.rect.y;
             const w = row.rect.w;
-            if (row.index > 0) u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, u.theme.palette.dark_gray);
+            // Etched between the rows, as the group's frame is.
+            if (row.index > 0) {
+                u.fill(.{ .x = inner.x, .y = y - 3, .w = w, .h = 1 }, u.theme.palette.shade);
+                u.fill(.{ .x = inner.x, .y = y - 2, .w = w, .h = 1 }, u.theme.palette.white);
+            }
 
             // The signal and lock, the name over a line of detail, and
             // the buttons, centred in the row above its rule; the
