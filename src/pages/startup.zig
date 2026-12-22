@@ -328,13 +328,16 @@ fn drawPadlock(u: *Ui, r: Rect, open: bool, col: ui.Color) void {
     const bh = @divTrunc(s * 5, 16);
     const sh = @divTrunc(s, 4);
     const sw = @divTrunc(s * 5, 16);
-    const x = r.x + @divTrunc(r.w - bw, 2);
-    const y = r.y + @divTrunc(r.h - bh - sh, 2) + sh;
-    // The shackle: two posts and a bar, lifted and swung right when open.
+    // The shackle: two posts and a bar, lifted and swung right when open,
+    // and the whole of it centred either way.
+    const swing = if (open) sw - t else 0;
+    const lift = if (open) t else 0;
+    const x = r.x + @divTrunc(r.w - bw - swing, 2);
+    const y = r.y + @divTrunc(r.h - bh - sh - lift, 2) + sh + lift;
     const sx = if (open) x + bw - t else x + @divTrunc(bw - sw, 2);
-    const sy = if (open) y - sh - t else y - sh;
+    const sy = y - sh - lift;
     u.fill(.{ .x = sx, .y = sy, .w = sw, .h = t }, col);
-    u.fill(.{ .x = sx, .y = sy, .w = t, .h = y - sy - (if (open) t else 0) }, col);
+    u.fill(.{ .x = sx, .y = sy, .w = t, .h = y - sy - lift }, col);
     u.fill(.{ .x = sx + sw - t, .y = sy, .w = t, .h = y - sy }, col);
     // The body, with a keyhole.
     u.fill(.{ .x = x, .y = y, .w = bw, .h = bh }, col);
