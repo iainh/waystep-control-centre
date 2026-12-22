@@ -104,13 +104,15 @@ pub const Page = struct {
         const lock_items = p.lock_delay.items(&lock_buf);
         var l = try u.layout(area, .{ .spacing = .wide });
 
-        // Blanking.
+        // Blanking: the delay and what it counts read as one line.
         const blank_group = try l.group(l.root, .{});
         const blank_row = try l.row(blank_group, .{ .spacing = .half });
         const blank_text = "Blank the screen after";
         const blank_label = try l.label(blank_row, blank_text, .normal, .{});
-        const blank_pop = try l.popUp(blank_row, blank_items, .{ .min_width = 180 });
-        const blank_hint = "without using the keyboard or mouse. Video players keep it on while they play.";
+        const blank_pop = try l.popUp(blank_row, blank_items, .{ .min_width = 180, .@"align" = .center });
+        const idle_text = "without using the keyboard or mouse.";
+        const idle_label = try l.wrapLabel(blank_row, idle_text, .small, .{ .expand = true, .@"align" = .center });
+        const blank_hint = "Video players keep the screen on while they play.";
         const blank_hint_label = try l.wrapLabel(blank_group, blank_hint, .small, .{});
         const dim_text = "Dim the screen before it blanks";
         const dim_check = try l.wrapCheckBox(blank_group, dim_text, .{});
@@ -150,6 +152,7 @@ pub const Page = struct {
             p.saved(app.store.writeInt("ScreenBlankDelay", blank_values[p.blank_sel]));
             p.blank_sel = p.blank.index(blank_values[p.blank_sel]);
         };
+        u.label(l.rect(idle_label), idle_text, .{ .font = small, .wrap = true });
         u.label(l.rect(blank_hint_label), blank_hint, .{ .font = small, .wrap = true });
         if (u.checkBox(Id.of("lk-dim", 0), l.rect(dim_check), dim_text, &p.dim))
             p.saved(app.store.writeBool("ScreenDim", p.dim));
