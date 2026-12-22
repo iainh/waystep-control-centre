@@ -190,6 +190,20 @@ pub const Page = struct {
             break :blk g;
         } else null;
 
+        // The labels before the pop-ups of every group share a width, that
+        // of the longest shown, so the pop-ups line up down the page.
+        const mode_text = "Power mode";
+        const bat_text = "On battery power";
+        const ac_text = if (battery != null) "When plugged in" else "After";
+        const column = longest(u, &.{
+            if (p.power.ppd != null) mode_text else "",
+            if (battery != null) bat_text else "",
+            ac_text,
+            if (battery != null) "Nearly empty at" else "",
+            "Power button",
+            if (p.power.lid) "Closing the lid" else "",
+        });
+
         // The power mode.
         const mode_hint = if (p.power.ppd == null)
             "Install power-profiles-daemon to choose between saving power and performance."
@@ -200,10 +214,9 @@ pub const Page = struct {
         const mode_group = try l.group(l.root, .{});
         var mode_pop: ?ui.Layout.Handle = null;
         var mode_label: ui.Layout.Handle = undefined;
-        const mode_text = "Power mode";
         if (p.power.ppd != null) {
             const row = try l.row(mode_group, .{ .spacing = .half });
-            mode_label = try l.label(row, mode_text, .normal, .{});
+            mode_label = try l.label(row, column, .normal, .{});
             mode_pop = try l.popUp(row, p.mode_names[0..p.modes_len], .{ .min_width = 180 });
         }
         const mode_hint_label = try l.wrapLabel(mode_group, mode_hint, .small, .{});
@@ -217,11 +230,9 @@ pub const Page = struct {
         const ac_items = p.on_ac.items(&ac_items_buf);
         const suspend_group = try l.group(l.root, .{});
         const suspend_form = try l.form(suspend_group, .{});
-        const bat_text = "On battery power";
-        const ac_text = if (battery != null) "When plugged in" else "After";
-        const bat_row = if (battery != null) try l.formRow(suspend_form, bat_text) else null;
+        const bat_row = if (battery != null) try l.formRow(suspend_form, column) else null;
         const bat_pop = if (bat_row) |r| try l.popUp(r.row, bat_items, .{ .min_width = 180 }) else null;
-        const ac_row = try l.formRow(suspend_form, ac_text);
+        const ac_row = try l.formRow(suspend_form, column);
         const ac_pop = try l.popUp(ac_row.row, ac_items, .{ .min_width = 180 });
         const suspend_hint = "without using the keyboard or mouse. Video players keep the computer awake while they play.";
         const suspend_hint_label = try l.wrapLabel(suspend_group, suspend_hint, .small, .{});
@@ -235,20 +246,20 @@ pub const Page = struct {
         const low_battery = if (battery != null) blk: {
             const g = try l.group(l.root, .{});
             const form = try l.form(g, .{});
-            const low_row = try l.formRow(form, "Warn at");
+            const low_row = try l.formRow(form, column);
             const low_pop = try l.popUp(low_row.row, low_items, .{ .min_width = 180 });
-            const critical_row = try l.formRow(form, "Nearly empty at");
+            const critical_row = try l.formRow(form, column);
             const critical_pop = try l.popUp(critical_row.row, critical_items, .{ .min_width = 180 });
-            const action_row = try l.formRow(form, "Then");
+            const action_row = try l.formRow(form, column);
             const action_pop = try l.popUp(action_row.row, action_items, .{ .min_width = 180 });
             const hint = try l.wrapLabel(g, low_hint, .small, .{});
             break :blk .{ .group = g, .low_row = low_row, .low_pop = low_pop, .critical_row = critical_row, .critical_pop = critical_pop, .action_row = action_row, .action_pop = action_pop, .hint = hint };
         } else null;
         const buttons_group = try l.group(l.root, .{ .expand = true });
         const buttons_form = try l.form(buttons_group, .{});
-        const button_row = try l.formRow(buttons_form, "Power button");
+        const button_row = try l.formRow(buttons_form, column);
         const button_pop = try l.popUp(button_row.row, action_items, .{ .min_width = 180 });
-        const lid_row = if (p.power.lid) try l.formRow(buttons_form, "Closing the lid") else null;
+        const lid_row = if (p.power.lid) try l.formRow(buttons_form, column) else null;
         const lid_pop = if (lid_row) |r| try l.popUp(r.row, action_items, .{ .min_width = 180 }) else null;
         const lid_hint = "Closing the lid does nothing while another display is connected.";
         const lid_hint_label = if (p.power.lid) try l.wrapLabel(buttons_group, lid_hint, .small, .{}) else null;
@@ -335,6 +346,15 @@ pub const Page = struct {
         u.label(l.rect(note_label), note, .{ .font = small, .wrap = true, .color = if (err.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else null });
     }
 };
+
+/// The widest of `labels` in the system font.
+fn longest(u: *const ui.Context, labels: []const []const u8) []const u8 {
+    var widest = labels[0];
+    for (labels[1..]) |s| if (u.textWidth(null, s) > u.textWidth(null, widest)) {
+        widest = s;
+    };
+    return widest;
+}
 
 /// What the battery is doing, and how long until it is empty or full.
 fn stateText(b: *const upower.Battery, buf: []u8) []const u8 {
