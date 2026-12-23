@@ -666,7 +666,7 @@ pub const Page = struct {
         u.text(u.theme.fonts.normal, r.x + 4, r.y + @divTrunc(r.h - fh, 2), u.theme.palette.black, e.name);
         if (e.pack) {
             const w = ui.textWidth(u.theme.small, "theme");
-            u.text(u.theme.small, r.x + r.w - w - 6, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.dark_gray, "theme");
+            u.text(u.theme.small, r.x + r.w - w - 6, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.secondary, "theme");
         }
     }
 };

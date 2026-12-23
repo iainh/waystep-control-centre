@@ -260,7 +260,7 @@ pub const Page = struct {
 
         u.frameBox(l.rect(devices_group), "Devices");
         if (a.powered) {
-            if (a.discovering) u.label(l.rect(searching), searching_note, .{ .font = u.theme.small, .wrap = true, .color = u.theme.palette.dark_gray });
+            if (a.discovering) u.label(l.rect(searching), searching_note, .{ .font = u.theme.small, .wrap = true, .color = u.theme.palette.secondary });
             try p.devices(app, a, l.rect(rows));
         }
         if (ask) |h| try p.question(app, &l, h, ask_text);
@@ -284,7 +284,7 @@ pub const Page = struct {
         for (p.nearby.items) |path| try shown.append(arena, b.deviceIndex(path) orelse continue);
         const n = shown.items.len;
         if (n == 0) {
-            u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "No devices.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
+            u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "No devices.", .{ .alignment = .center, .color = u.theme.palette.secondary });
             return;
         }
         var rows = try u.beginRows(Id.of("bt-scroll", 0), inner, n, &p.rows, ui.Context.fixedRows(rowH(u)));
@@ -335,7 +335,7 @@ pub const Page = struct {
             status.writeAll(state) catch {};
             var fb: [256]u8 = undefined;
             const dr = rl.rect(detail);
-            u.label(dr, ui.fit(u.theme.small, status.buffered(), dr.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
+            u.label(dr, ui.fit(u.theme.small, status.buffered(), dr.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.secondary });
 
             const idle = d.busy == null;
             if (!d.paired) {

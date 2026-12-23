@@ -185,7 +185,7 @@ pub const Page = struct {
             details(n, d, &line);
             var fb: [256]u8 = undefined;
             const r = l.rect(h.details);
-            u.label(r, ui.fit(u.theme.small, line.buffered(), r.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
+            u.label(r, ui.fit(u.theme.small, line.buffered(), r.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.secondary });
         }
         const active = d.connected() or d.connecting();
         if (u.button(Id.of(d.path, 1), l.rect(h.button), if (active) "Disconnect" else "Connect", .{ .enabled = d.state >= 30 })) {
@@ -272,7 +272,7 @@ pub const Page = struct {
         p.orderNetworks(current);
         const count = p.order.items.len;
         if (count == 0) {
-            u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "Looking for networks\u{2026}", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
+            u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "Looking for networks\u{2026}", .{ .alignment = .center, .color = u.theme.palette.secondary });
             return;
         }
         var rows = try u.beginRows(Id.of("nm-scroll", 0), inner, count, &p.rows, ui.Context.fixedRows(rowH(u)));
@@ -329,7 +329,7 @@ pub const Page = struct {
             status.print(" \u{00b7} Signal {d}%", .{ap.strength}) catch {};
             var fb: [256]u8 = undefined;
             const dr = rl.rect(detail);
-            u.label(dr, ui.fit(u.theme.small, status.buffered(), dr.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
+            u.label(dr, ui.fit(u.theme.small, status.buffered(), dr.w, &fb), .{ .font = u.theme.small, .color = u.theme.palette.secondary });
 
             if (u.button(Id.of(ap.path, 1), rl.rect(join), if (in_use) "Disconnect" else "Connect", .{ .enabled = !joining })) {
                 if (in_use) n.disconnect(d) else p.connect(app, ssid, sec, saved != null);

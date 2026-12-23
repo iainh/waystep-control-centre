@@ -532,7 +532,7 @@ pub const Page = struct {
         const fh: i32 = @intCast(u.theme.fonts.normal.height);
         const cw = ui.textWidth(u.theme.small, code);
         u.label(.{ .x = r.x + 4, .y = r.y + @divTrunc(r.h - fh, 2), .w = r.w - cw - 14, .h = fh }, desc, .{});
-        u.text(u.theme.small, r.x + r.w - cw - 4, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.dark_gray, code);
+        u.text(u.theme.small, r.x + r.w - cw - 4, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.secondary, code);
     }
 };
 

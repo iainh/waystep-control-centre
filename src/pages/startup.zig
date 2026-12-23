@@ -193,7 +193,7 @@ pub const Page = struct {
         if (v.next) {
             const s = u.theme.small;
             const label = "Next restart";
-            u.text(s, r.x + @divTrunc(r.w - ui.textWidth(s, label), 2), y + fh + 2, u.theme.palette.dark_gray, label);
+            u.text(s, r.x + @divTrunc(r.w - ui.textWidth(s, label), 2), y + fh + 2, u.theme.palette.secondary, label);
         }
     }
 
@@ -292,7 +292,7 @@ pub const Page = struct {
             u.label(l.rect(h.label), next_text, .{ .font = small, .wrap = true });
             if (u.button(Id.of("sd-clear-next", 0), l.rect(h.clear), "Clear", .{ .enabled = !busy }) and !u.measuring) p.clearNext();
         }
-        if (locked_label) |h| u.label(l.rect(h), locked_text, .{ .wrap = true, .color = u.theme.palette.dark_gray });
+        if (locked_label) |h| u.label(l.rect(h), locked_text, .{ .wrap = true, .color = u.theme.palette.secondary });
 
         if (lock_box) |h| {
             const r = l.rect(h);

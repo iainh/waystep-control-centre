@@ -336,7 +336,7 @@ pub const Page = struct {
             const st = &p.states[i];
             u.label(l.rect(labels[i]), role.label, .{});
             if (try u.popUp(Id.of("app-role", i), l.rect(pops[i]), &st.sel, .{ .items = st.names.items, .enabled = st.names.items.len > 1 })) p.choose(app, i);
-            u.label(l.rect(notes[i]), note_texts[i], .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
+            u.label(l.rect(notes[i]), note_texts[i], .{ .font = u.theme.small, .color = u.theme.palette.secondary });
         }
         if (status) |h| u.label(l.rect(h), p.status, .{ .font = u.theme.small, .wrap = true, .color = .{ .r = 0x90, .g = 0, .b = 0 } });
     }

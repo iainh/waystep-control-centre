@@ -243,7 +243,7 @@ pub const Page = struct {
             var fb: [256]u8 = undefined;
             const r = l.rect(value_h[i]);
             const text = if (row[1].len > 0) row[1] else "Unknown";
-            u.label(r, ui.fit(u.theme.fonts.normal, text, r.w, &fb), .{ .color = if (row[1].len > 0) null else u.theme.palette.dark_gray });
+            u.label(r, ui.fit(u.theme.fonts.normal, text, r.w, &fb), .{ .color = if (row[1].len > 0) null else u.theme.palette.secondary });
         }
 
         u.frameBox(l.rect(name_group), "Name");

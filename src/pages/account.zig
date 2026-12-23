@@ -384,7 +384,7 @@ pub const Page = struct {
             p.editing = u.focused(id);
         } else u.label(l.rect(full_item), p.shownName(), .{});
         u.label(l.rect(login_row.label), "Login name", .{});
-        u.label(l.rect(login_label), p.login, .{ .color = u.theme.palette.dark_gray });
+        u.label(l.rect(login_label), p.login, .{ .color = u.theme.palette.secondary });
         u.label(l.rect(name_hint_label), name_hint, .{ .font = small, .wrap = true });
 
         u.frameBox(l.rect(pw_group), "Password");
@@ -480,7 +480,7 @@ pub const Page = struct {
             u.label(l.rect(t.names[i]), f.label, .{});
             if (u.button(Id.of("ac-touch-remove", i), l.rect(t.removes[i]), "Remove", .{ .enabled = !p.reader.busy })) _ = p.reader.delete(i);
         }
-        if (!any) u.label(l.rect(t.none), "No fingerprints yet.", .{ .color = u.theme.palette.dark_gray });
+        if (!any) u.label(l.rect(t.none), "No fingerprints yet.", .{ .color = u.theme.palette.secondary });
 
         if (p.reader.enrolling()) {
             u.label(l.rect(t.pick), t.status_text, .{ .wrap = true });

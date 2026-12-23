@@ -326,7 +326,7 @@ pub const Page = struct {
             const fh: i32 = @intCast(u.theme.fonts.bold.height);
             u.label(.{ .x = b.x + 3, .y = b.y + @divTrunc(b.h - fh, 2), .w = b.w - 6, .h = fh }, h.name, .{ .font = u.theme.fonts.bold, .alignment = .center, .color = u.theme.palette.white, .back = if (sel) .{ .r = 0x48, .g = 0x7a, .b = 0xb8 } else .{ .r = 0x50, .g = 0x50, .b = 0x75 } });
         }
-        if (n > 1) u.label(.{ .x = r.x + 6, .y = r.y + r.h - u.theme.metrics.small_height - 2, .w = r.w - 12, .h = u.theme.metrics.small_height }, "Drag the displays to arrange them.", .{ .font = u.theme.small, .color = u.theme.palette.white, .back = u.theme.palette.dark_gray });
+        if (n > 1) u.label(.{ .x = r.x + 6, .y = r.y + r.h - u.theme.metrics.small_height - 2, .w = r.w - 12, .h = u.theme.metrics.small_height }, "Drag the displays to arrange them.", .{ .font = u.theme.small, .color = u.theme.palette.white, .back = u.theme.palette.secondary });
     }
 
     /// Moves display `i` next to the nearest other one so they touch

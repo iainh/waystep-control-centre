@@ -202,7 +202,7 @@ pub const Page = struct {
         const m = p.mixer;
         const items = m.streams.items;
         if (items.len == 0) {
-            u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "No programs are playing sound.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
+            u.label(.{ .x = inner.x, .y = inner.y + @divTrunc(inner.h - u.theme.metrics.line_height, 2), .w = inner.w, .h = u.theme.metrics.line_height }, "No programs are playing sound.", .{ .alignment = .center, .color = u.theme.palette.secondary });
             return;
         }
         // The wheel scrolls the list unless a slider took it.
@@ -228,7 +228,7 @@ pub const Page = struct {
 
             var buf: [256]u8 = undefined;
             u.label(rl.rect(name), ui.fit(u.theme.fonts.normal, s.app, name_w, &buf), .{});
-            u.label(rl.rect(media), ui.fit(u.theme.small, s.media, name_w, &buf), .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
+            u.label(rl.rect(media), ui.fit(u.theme.small, s.media, name_w, &buf), .{ .font = u.theme.small, .color = u.theme.palette.secondary });
             if (p.slider(u, Id.of("snd-stream", s.index), rl.rect(bar), @min(sound.level(&s.volume), 1), 0, 1)) |v| {
                 const nv = sound.withLevel(s.volume, v);
                 m.setVolume(.stream, s.index, &nv);

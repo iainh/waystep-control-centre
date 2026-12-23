@@ -483,8 +483,8 @@ pub const Page = struct {
         var title_buf: [256]u8 = undefined;
         const title = if (user.uid == p.me) std.fmt.bufPrint(&title_buf, "{s} (you)", .{user.shown()}) catch user.shown() else user.shown();
         u.label(.{ .x = x - 4, .y = top, .w = w, .h = lh }, ui.fit(u.theme.fonts.bold, title, w - 8, &nb), .{ .font = u.theme.fonts.bold });
-        u.label(.{ .x = x - 4, .y = top + lh, .w = w, .h = sh }, user.name, .{ .font = u.theme.small, .color = u.theme.palette.dark_gray });
-        u.text(u.theme.small, r.w - kw - 8, @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), if (row.selected) u.theme.palette.black else u.theme.palette.dark_gray, kind);
+        u.label(.{ .x = x - 4, .y = top + lh, .w = w, .h = sh }, user.name, .{ .font = u.theme.small, .color = u.theme.palette.secondary });
+        u.text(u.theme.small, r.w - kw - 8, @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), if (row.selected) u.theme.palette.black else u.theme.palette.secondary, kind);
     }
 
     const Handle = ui.Layout.Handle;

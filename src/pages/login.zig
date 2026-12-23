@@ -615,8 +615,8 @@ pub const Page = struct {
         const note = if (it.system != null) "For all users" else "";
         const nw = if (note.len > 0) ui.textWidth(u.theme.small, note) + 8 else 0;
         const fh: i32 = @intCast(u.theme.fonts.normal.height);
-        u.label(.{ .x = x, .y = r.y + @divTrunc(r.h - fh, 2), .w = r.w - x - nw - 4, .h = fh }, it.name, .{ .color = if (it.on) null else u.theme.palette.dark_gray });
-        if (note.len > 0) u.text(u.theme.small, r.x + r.w - nw, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.dark_gray, note);
+        u.label(.{ .x = x, .y = r.y + @divTrunc(r.h - fh, 2), .w = r.w - x - nw - 4, .h = fh }, it.name, .{ .color = if (it.on) null else u.theme.palette.secondary });
+        if (note.len > 0) u.text(u.theme.small, r.x + r.w - nw, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.secondary, note);
     }
 
     fn drawService(p: *Page, u: *Ui, row: Ui.Row) void {
@@ -628,7 +628,7 @@ pub const Page = struct {
         const nw = ui.textWidth(u.theme.small, note) + 8;
         const fh: i32 = @intCast(u.theme.fonts.normal.height);
         u.label(.{ .x = x, .y = r.y + @divTrunc(r.h - fh, 2), .w = r.w - x - nw - 4, .h = fh }, s.name, .{});
-        u.text(u.theme.small, r.x + r.w - nw, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.dark_gray, note);
+        u.text(u.theme.small, r.x + r.w - nw, r.y + @divTrunc(r.h - @as(i32, @intCast(u.theme.small.height)), 2), u.theme.palette.secondary, note);
     }
 
     fn drawChoice(ctx: *const ChoiceRows, u: *Ui, row: Ui.Row) void {
@@ -702,9 +702,9 @@ pub const Page = struct {
         u.label(l.rect(intro_label), intro, .{ .font = small, .wrap = true });
         const lr = l.rect(item_list);
         const res = u.list(Id.of("li-items", 0), lr, p.items.items.len, &p.item_list, Ui.delegate(p, drawItem), .{ .row_height = row_h });
-        if (p.items.items.len == 0) u.label(.{ .x = lr.x, .y = lr.y + @divTrunc(lr.h - u.theme.metrics.line_height, 2), .w = lr.w, .h = u.theme.metrics.line_height }, "Nothing opens at login.", .{ .alignment = .center, .color = u.theme.palette.dark_gray });
+        if (p.items.items.len == 0) u.label(.{ .x = lr.x, .y = lr.y + @divTrunc(lr.h - u.theme.metrics.line_height, 2), .w = lr.w, .h = u.theme.metrics.line_height }, "Nothing opens at login.", .{ .alignment = .center, .color = u.theme.palette.secondary });
         if (res.clicked and onCheck(u, lr, p.items.items.len, row_h)) if (p.item_list.selected) |i| p.setOn(app, i, !p.items.items[i].on);
-        u.label(l.rect(detail_label), detail, .{ .font = small, .wrap = true, .color = u.theme.palette.dark_gray });
+        u.label(l.rect(detail_label), detail, .{ .font = small, .wrap = true, .color = u.theme.palette.secondary });
         if (u.button(Id.of("li-add", 0), l.rect(add), "Add\u{2026}", .{ .enabled = !p.adding })) {
             p.adding = true;
             p.search.setText(gpa, "") catch {};
