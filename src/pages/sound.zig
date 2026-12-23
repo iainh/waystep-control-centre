@@ -16,6 +16,39 @@ const sound = toolkit.sound;
 
 const gpa = std.heap.c_allocator;
 const max_devices = 32;
+const mixer_program = "waystep-mixer";
+
+/// Whether `prog` is a program on $PATH.
+fn onPath(prog: []const u8) bool {
+    const path = std.mem.span(c.getenv("PATH") orelse return false);
+    var dirs = std.mem.tokenizeScalar(u8, path, ':');
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    while (dirs.next()) |d| {
+        const z = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ d, prog }, 0) catch continue;
+        if (c.access(z, c.X_OK) == 0) return true;
+    }
+    return false;
+}
+
+/// Starts the mixer in a session of its own, so it outlives the control
+/// centre; the child between them is waited for at once, so nothing is
+/// left to reap. The children only call what is safe after a fork in a
+/// program with threads.
+fn openMixer() void {
+    const pid = c.fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        _ = c.setsid();
+        if (c.fork() == 0) {
+            const argv = [_:null]?[*:0]const u8{mixer_program};
+            _ = c.execvp(mixer_program, @ptrCast(&argv));
+            c._exit(127);
+        }
+        c._exit(0);
+    }
+    var status: c_int = 0;
+    _ = c.waitpid(pid, &status, 0);
+}
 
 /// A program's row: its name over what it plays, beside its controls.
 fn rowH(u: *const Ui) i32 {
@@ -28,12 +61,15 @@ pub const Page = struct {
     /// server's until the server catches up with the drag.
     held: ?struct { id: ui.Id, value: f32 } = null,
     rows: ui.Context.RowView = .init(36),
+    /// Whether waystep-mixer, which sets each program's and device's
+    /// volume and the cards' profiles, is installed.
+    has_mixer: bool = false,
 
     pub fn init(app: *App) Page {
         const m = gpa.create(sound.Mixer) catch @panic("out of memory");
         m.* = .{};
         m.start(app.wake_fd);
-        return .{ .mixer = m };
+        return .{ .mixer = m, .has_mixer = onPath(mixer_program) };
     }
 
     /// A volume slider showing `server` (a fraction of 100%). Returns
@@ -137,8 +173,11 @@ pub const Page = struct {
         const apps = try l.group(l.root, .{ .expand = true });
         const rows = try l.leaf(apps, .{}, .{ .min = rowH(u) }, .{ .expand = true });
 
+        // The note, and the mixer beside it for what this page leaves out.
         const note = "Changes apply at once. Programs are listed while they play sound.";
-        const note_label = try l.wrapLabel(l.root, note, .small, .{});
+        const foot = try l.row(l.root, .{});
+        const note_label = try l.wrapLabel(foot, note, .small, .{ .expand = true, .@"align" = .center });
+        const open_mixer = try l.button(foot, "Open Mixer", .{ .min_width = 100, .@"align" = .center });
         l.solve();
 
         // Painted and handled.
@@ -162,6 +201,7 @@ pub const Page = struct {
         try p.streams(app, l.rect(rows), sink_names);
 
         u.label(l.rect(note_label), note, .{ .font = u.theme.small, .wrap = true });
+        if (u.button(Id.of("snd-mixer", 0), l.rect(open_mixer), "Open Mixer", .{ .enabled = p.has_mixer })) openMixer();
     }
 
     /// A device chooser and the chosen device's volume and mute.
