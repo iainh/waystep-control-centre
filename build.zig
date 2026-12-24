@@ -13,8 +13,9 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     // wstk, the WayStep Toolkit: widgets, text, raster images, defaults
-    // domains and themes, built from its source tree.
-    const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize });
+    // domains and themes, built from its source tree. Backgrounds and
+    // pictures come in every format it decodes, and icons as SVG.
+    const wstk = b.dependency("wstk", .{ .target = target, .optimize = optimize, .jpeg = true, .tiff = true, .webp = true, .svg = true });
 
     // WayStep's data and global defaults, which the control centre reads:
     // the same options as WayStep's build, so installing both with the
