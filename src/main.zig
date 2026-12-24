@@ -80,12 +80,14 @@ const sections = [_]struct { section: Section, title: []const u8, names: []const
 };
 
 /// The grid's bands, as System Preferences groups its icons: how the
-/// desktop looks, the hardware, the connections, and the system.
+/// desktop looks and behaves, the hardware, the accounts and what they
+/// run, and the computer's connections and system, five in each so a
+/// band fills one row at the window's width.
 const bands = [_][]const Section{
-    &.{ .appearance, .background, .fonts, .notifications, .lock },
-    &.{ .displays, .keyboard, .shortcuts, .mouse, .sound, .power },
-    &.{ .network, .bluetooth },
-    &.{ .account, .users, .login, .datetime, .startup, .apps, .about },
+    &.{ .appearance, .background, .fonts, .notifications, .shortcuts },
+    &.{ .displays, .keyboard, .mouse, .sound, .power },
+    &.{ .account, .users, .lock, .login, .apps },
+    &.{ .network, .bluetooth, .datetime, .startup, .about },
 };
 
 fn bandOf(section: Section) usize {
