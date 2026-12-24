@@ -41,12 +41,7 @@ fn cover(w: u32, h: u32) struct { x: u32, y: u32, w: u32, h: u32 } {
 pub fn writePng(img: *const raster.Image, path: [:0]const u8) !void {
     const tmp = try std.fmt.allocPrintSentinel(gpa, "{s}.{d}.tmp", .{ path, c.getpid() }, 0);
     defer gpa.free(tmp);
-    var png = std.mem.zeroes(c.png_image);
-    png.version = c.PNG_IMAGE_VERSION;
-    png.width = img.width;
-    png.height = img.height;
-    png.format = if (img.hasAlpha()) c.PNG_FORMAT_RGBA else c.PNG_FORMAT_RGB;
-    if (c.png_image_write_to_file(&png, tmp.ptr, 0, img.data.ptr, 0, null) == 0 or c.rename(tmp.ptr, path.ptr) != 0) {
+    if (!raster.savePng(img, tmp) or c.rename(tmp.ptr, path.ptr) != 0) {
         _ = c.unlink(tmp.ptr);
         return error.Write;
     }
