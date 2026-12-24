@@ -23,6 +23,7 @@ const Fonts = @import("pages/fonts.zig").Page;
 const Apps = @import("pages/apps.zig").Page;
 const Keyboard = @import("pages/keyboard.zig").Page;
 const Mouse = @import("pages/mouse.zig").Page;
+const Shortcuts = @import("pages/shortcuts.zig").Page;
 const NotificationsPage = @import("pages/notifications.zig").Page;
 const Lock = @import("pages/lock.zig").Page;
 const Account = @import("pages/account.zig").Page;
@@ -51,7 +52,7 @@ const band_backs = [2]ui.Color{ .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 }, .{ .r = 0x
 const icon_size = 48;
 const min_cell_w = 96;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, startup, about, apps, login };
+const Section = enum { displays, background, appearance, fonts, keyboard, shortcuts, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, startup, about, apps, login };
 
 /// Each section's title and icon: the first of `names` the icon theme
 /// draws, else its own `icon`.
@@ -61,6 +62,7 @@ const sections = [_]struct { section: Section, title: []const u8, names: []const
     .{ .section = .appearance, .title = "Appearance", .names = &.{ "preferences-desktop-theme", "preferences-desktop-appearance" }, .icon = @embedFile("icons/appearance.xpm") },
     .{ .section = .fonts, .title = "Fonts", .names = &.{"preferences-desktop-font"}, .icon = @embedFile("icons/fonts.xpm") },
     .{ .section = .keyboard, .title = "Keyboard", .names = &.{ "preferences-desktop-keyboard", "input-keyboard" }, .icon = @embedFile("icons/keyboard.xpm") },
+    .{ .section = .shortcuts, .title = "Shortcuts", .names = &.{ "preferences-desktop-keyboard-shortcuts", "input-keyboard" }, .icon = @embedFile("icons/shortcuts.xpm") },
     .{ .section = .mouse, .title = "Mouse & Touchpad", .names = &.{ "preferences-desktop-peripherals", "input-mouse" }, .icon = @embedFile("icons/mouse.xpm") },
     .{ .section = .network, .title = "Network", .names = &.{ "preferences-system-network", "network-workgroup" }, .icon = @embedFile("icons/network.xpm") },
     .{ .section = .bluetooth, .title = "Bluetooth", .names = &.{ "preferences-system-bluetooth", "bluetooth" }, .icon = @embedFile("icons/bluetooth.xpm") },
@@ -81,7 +83,7 @@ const sections = [_]struct { section: Section, title: []const u8, names: []const
 /// desktop looks, the hardware, the connections, and the system.
 const bands = [_][]const Section{
     &.{ .appearance, .background, .fonts, .notifications, .lock },
-    &.{ .displays, .keyboard, .mouse, .sound, .power },
+    &.{ .displays, .keyboard, .shortcuts, .mouse, .sound, .power },
     &.{ .network, .bluetooth },
     &.{ .account, .users, .login, .datetime, .startup, .apps, .about },
 };
@@ -126,6 +128,7 @@ pub const App = struct {
     fonts: Fonts,
     apps: Apps,
     keyboard: Keyboard,
+    shortcuts: Shortcuts,
     mouse: Mouse,
     network: Network,
     bluetooth: Bluetooth,
@@ -564,6 +567,7 @@ pub const App = struct {
             .appearance => try app.appearance.pass(app, area),
             .fonts => try app.fonts.pass(app, area),
             .keyboard => try app.keyboard.pass(app, area),
+            .shortcuts => try app.shortcuts.pass(app, area),
             .mouse => try app.mouse.pass(app, area),
             .network => try app.network.pass(app, area),
             .bluetooth => try app.bluetooth.pass(app, area),
@@ -586,6 +590,7 @@ pub const App = struct {
         app.displays.leave(app);
         app.bluetooth.leave();
         app.network.leave();
+        app.shortcuts.leave(app);
     }
 
     fn paint(ctx: *anyopaque, p: *ui.Paint) ?ui.Rect {
@@ -608,6 +613,20 @@ pub const App = struct {
 
     fn input(ctx: *anyopaque, ev: client.Input) void {
         const app: *App = @ptrCast(@alignCast(ctx));
+        // A shortcut being recorded takes the keys as they are, with
+        // Super, and stops when the window loses the keyboard.
+        if (app.shortcuts.isRecording()) switch (ev) {
+            .key => |k| {
+                if (!k.repeat) app.shortcuts.recordKey(app, k.sym, k.mods, k.code);
+                app.win.redraw();
+                return;
+            },
+            .focus => |on| if (!on) {
+                app.shortcuts.stopRecording(app);
+                app.win.redraw();
+            },
+            else => {},
+        };
         const u = &app.ui;
         const e = client.uiEvent(u, ev) orelse return;
         u.begin(e, null);
@@ -716,13 +735,13 @@ pub fn fontConfig(store: *Store) ui.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|startup|about|apps|login]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|shortcuts|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|startup|about|apps|login]
         \\
         \\Changes WayStep's displays, background, theme, fonts, keyboard,
-        \\mouse and touchpad, network, Bluetooth, sound, notifications,
-        \\screen lock, power, your account, users, date and time, the
-        \\startup disk, default applications and the programs that open at
-        \\login, and says what the computer is.
+        \\keyboard shortcuts, mouse and touchpad, network, Bluetooth, sound,
+        \\notifications, screen lock, power, your account, users, date and
+        \\time, the startup disk, default applications and the programs that
+        \\open at login, and says what the computer is.
         \\
     , .{});
     return 1;
@@ -787,6 +806,7 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.fonts = Fonts.init(app);
     app.apps = Apps.init(app);
     app.keyboard = Keyboard.init(app);
+    app.shortcuts = Shortcuts.init(app);
     app.mouse = Mouse.init(app);
     app.network = Network.init(app);
     app.bluetooth = Bluetooth.init(app);
@@ -827,6 +847,7 @@ test {
     _ = @import("pages/fonts.zig");
     _ = @import("pages/apps.zig");
     _ = @import("pages/keyboard.zig");
+    _ = @import("pages/shortcuts.zig");
     _ = @import("pages/power.zig");
     _ = @import("bluez.zig");
     _ = @import("nm.zig");

@@ -40,6 +40,17 @@ const touchpad_choices = [_]Choice{
     .{ .key = "TouchpadTapButtons", .label = "Two-finger tap", .values = &.{ "LRM", "LMR" }, .names = &.{ "Right click", "Middle click" } },
 };
 
+/// What a four-finger swipe each way does, with WayStep's defaults.
+const swipe_values = [_][]const u8{ "Overview", "TileWindows", "NextWorkspace", "PreviousWorkspace", "None" };
+const swipe_names = [_][]const u8{ "Window overview", "Tile windows", "Next workspace", "Previous workspace", "Nothing" };
+const Swipe = struct { key: []const u8, label: []const u8, default: usize };
+const swipes = [_]Swipe{
+    .{ .key = "SwipeUpAction", .label = "Swipe up", .default = 0 },
+    .{ .key = "SwipeDownAction", .label = "Swipe down", .default = 1 },
+    .{ .key = "SwipeLeftAction", .label = "Swipe left", .default = 2 },
+    .{ .key = "SwipeRightAction", .label = "Swipe right", .default = 3 },
+};
+
 const accel_values = [_][]const u8{ "Adaptive", "Flat" };
 
 /// A pointer kind's speed, acceleration and scrolling speed.
@@ -77,6 +88,7 @@ pub const Page = struct {
     touchpad_on: [touchpad_switches.len]bool = undefined,
     touchpad_mode: usize,
     touchpad_choice: [touchpad_choices.len]usize = undefined,
+    swipe: [swipes.len]usize = undefined,
     status: []const u8 = "",
 
     pub fn init(app: *App) Page {
@@ -91,6 +103,7 @@ pub const Page = struct {
         for (mouse_switches, 0..) |sw, i| p.mouse_on[i] = s.readBool(sw.key, sw.default);
         for (touchpad_switches, 0..) |sw, i| p.touchpad_on[i] = s.readBool(sw.key, sw.default);
         for (touchpad_choices, 0..) |ch, i| p.touchpad_choice[i] = s.readChoice(ch.key, ch.values, 0);
+        for (swipes, 0..) |sw, i| p.swipe[i] = s.readChoice(sw.key, &swipe_values, sw.default);
         return p;
     }
 
@@ -232,6 +245,18 @@ pub const Page = struct {
             row += 1;
         }
 
+        // What four-finger swipes do, two directions to a row.
+        const gestures = try l.group(l.root, .{});
+        const gg = try l.grid(gestures, 4, .{ .spacing = .half });
+        var swipe_labels: [swipes.len]Handle = undefined;
+        var swipe_pops: [swipes.len]Handle = undefined;
+        for (swipes, 0..) |sw, i| {
+            const at_col: u16 = @intCast(i % 2 * 2);
+            const at_row: u16 = @intCast(i / 2);
+            swipe_labels[i] = try l.label(gg, sw.label, .normal, .{ .at = .{ .column = at_col, .row = at_row } });
+            swipe_pops[i] = try l.popUp(gg, &swipe_names, .{ .expand = true, .at = .{ .column = at_col + 1, .row = at_row } });
+        }
+
         // A note across the page's foot.
         const note = if (p.status.len > 0) p.status else "Changes apply at once to every mouse and touchpad, also ones plugged in later.";
         const note_label = try l.wrapLabel(l.root, note, .small, .{});
@@ -262,6 +287,13 @@ pub const Page = struct {
         p.motion(app, &l, &p.touchpad, touchpad_motion);
         p.switches(app, &l, &touchpad_switches, &p.touchpad_on, &touchpad_checks);
         for (touchpad_choices, 0..) |ch, i| try p.choice(app, ch, &p.touchpad_choice[i], l.rect(choice_labels[i]), l.rect(choice_pops[i]));
+
+        u.frameBox(l.rect(gestures), "Four-Finger Swipes");
+        for (swipes, 0..) |sw, i| {
+            u.label(l.rect(swipe_labels[i]), sw.label, .{});
+            if (try u.popUp(Id.of(sw.key, 0), l.rect(swipe_pops[i]), &p.swipe[i], .{ .items = &swipe_names }))
+                p.saved(app.store.write(sw.key, swipe_values[p.swipe[i]]));
+        }
 
         u.label(l.rect(note_label), note, .{ .font = u.theme.small, .wrap = true, .color = if (p.status.len > 0) .{ .r = 0x90, .g = 0, .b = 0 } else null });
     }
