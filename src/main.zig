@@ -36,6 +36,9 @@ const About = @import("pages/about.zig").Page;
 const Users = @import("pages/users.zig").Page;
 const Startup = @import("pages/startup.zig").Page;
 const Login = @import("pages/login.zig").Page;
+const Windows = @import("pages/windows.zig").Page;
+const Dock = @import("pages/dock.zig").Page;
+const Desktop = @import("pages/desktop.zig").Page;
 const sysbus = @import("sysbus.zig");
 
 const gpa = std.heap.c_allocator;
@@ -52,7 +55,7 @@ const band_backs = [2]ui.Color{ .{ .r = 0xe4, .g = 0xe4, .b = 0xe4 }, .{ .r = 0x
 const icon_size = 48;
 const min_cell_w = 96;
 
-const Section = enum { displays, background, appearance, fonts, keyboard, shortcuts, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, startup, about, apps, login };
+const Section = enum { displays, background, appearance, fonts, keyboard, shortcuts, mouse, network, bluetooth, sound, notifications, lock, power, account, users, datetime, startup, about, apps, login, windows, dock, desktop };
 
 /// Each section's title and icon: the first of `names` the icon theme
 /// draws, else its own `icon`.
@@ -77,14 +80,18 @@ const sections = [_]struct { section: Section, title: []const u8, names: []const
     .{ .section = .about, .title = "About", .names = &.{ "preferences-system-details", "help-about", "computer" }, .icon = @embedFile("icons/about.xpm") },
     .{ .section = .apps, .title = "Default Apps", .names = &.{"preferences-desktop-default-applications"}, .icon = @embedFile("icons/apps.xpm") },
     .{ .section = .login, .title = "Login Items", .names = &.{ "preferences-system-startup", "preferences-system-session" }, .icon = @embedFile("icons/login.xpm") },
+    .{ .section = .windows, .title = "Windows", .names = &.{ "preferences-system-windows", "preferences-desktop-windows" }, .icon = @embedFile("icons/windows.xpm") },
+    .{ .section = .dock, .title = "Dock & Icons", .names = &.{"preferences-desktop-icons"}, .icon = @embedFile("icons/dock.xpm") },
+    .{ .section = .desktop, .title = "Desktop", .names = &.{ "preferences-desktop", "user-desktop" }, .icon = @embedFile("icons/desktop.xpm") },
 };
 
 /// The grid's bands, as System Preferences groups its icons: how the
-/// desktop looks and behaves, the hardware, the accounts and what they
-/// run, and the computer's connections and system, five in each so a
-/// band fills one row at the window's width.
+/// desktop looks, how WayStep behaves, the hardware, the accounts and
+/// what they run, and the computer's connections and system, at most
+/// five in each so a band fits one row at the window's width.
 const bands = [_][]const Section{
     &.{ .appearance, .background, .fonts, .notifications, .shortcuts },
+    &.{ .windows, .dock, .desktop },
     &.{ .displays, .keyboard, .mouse, .sound, .power },
     &.{ .account, .users, .lock, .login, .apps },
     &.{ .network, .bluetooth, .datetime, .startup, .about },
@@ -144,6 +151,9 @@ pub const App = struct {
     about: About,
     startup: Startup,
     login: Login,
+    windows: Windows,
+    dock: Dock,
+    desktop: Desktop,
     /// The system bus, for the pages that talk to timedated, hostnamed
     /// and AccountsService.
     sysbus: *sysbus.Bus,
@@ -463,6 +473,7 @@ pub const App = struct {
         app.datetime.setFonts(app);
         app.about.setFonts(app);
         app.login.setFonts(app);
+        app.desktop.setFonts(app);
         // The page shows the font as it is now, its sample at the new zoom.
         app.fonts.select(app);
         app.redraw();
@@ -584,6 +595,9 @@ pub const App = struct {
             .startup => try app.startup.pass(app, area),
             .apps => try app.apps.pass(app, area),
             .login => try app.login.pass(app, area),
+            .windows => try app.windows.pass(app, area),
+            .dock => try app.dock.pass(app, area),
+            .desktop => try app.desktop.pass(app, area),
         }
     }
 
@@ -737,10 +751,11 @@ pub fn fontConfig(store: *Store) ui.FontConfig {
 
 fn usage() u8 {
     std.debug.print(
-        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|shortcuts|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|startup|about|apps|login]
+        \\Usage: waystep-control-centre [--page displays|background|appearance|fonts|keyboard|shortcuts|mouse|network|bluetooth|sound|notifications|lock|power|account|users|datetime|startup|about|apps|login|windows|dock|desktop]
         \\
-        \\Changes WayStep's displays, background, theme, fonts, keyboard,
-        \\keyboard shortcuts, mouse and touchpad, network, Bluetooth, sound,
+        \\Changes WayStep's displays, background, theme, fonts, how windows,
+        \\the Dock and the desktop behave, keyboard, keyboard shortcuts,
+        \\mouse and touchpad, network, Bluetooth, sound,
         \\notifications, screen lock, power, your account, users, date and
         \\time, the startup disk, default applications and the programs that
         \\open at login, and says what the computer is.
@@ -826,6 +841,9 @@ fn run(init: std.process.Init, start: ?Section) !u8 {
     app.about = About.init(app);
     app.startup = Startup.init(app);
     app.login = Login.init(app);
+    app.windows = Windows.init(app);
+    app.dock = Dock.init(app);
+    app.desktop = Desktop.init(app);
     // Laid out again, now the pages can say how wide they need to be.
     app.ready = true;
     try app.fitFonts();
