@@ -330,8 +330,8 @@ pub const App = struct {
     /// of it, where they meet: the same width, top-aligned.
     fn blendOld(p: *ui.Paint, old: *const ui.Paint, alpha: f32) void {
         if (p.scale != old.scale or p.deviceWidth() != old.deviceWidth()) return;
-        const dst = p.pixels;
-        const src = old.pixels;
+        const dst = p.raw();
+        const src = old.raw();
         const n = @min(dst.len, src.len);
         const k: u16 = @intFromFloat(@round(alpha * 256));
         const V = 32;
