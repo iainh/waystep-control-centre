@@ -189,9 +189,23 @@ pub const App = struct {
 
     /// The area pages lay themselves out in, below the toolbar.
     pub fn pageArea(app: *const App) Rect {
-        const top = app.toolbar_h + 12;
-        return .{ .x = 20, .y = top, .w = app.page_w - 40, .h = app.height - top - 16 };
+        return pageIn(app.pageView());
     }
+
+    /// Everything below the toolbar's line, which scrolls when the page
+    /// is too tall for it, so the page slides under the line itself.
+    fn pageView(app: *const App) Rect {
+        return .{ .y = app.toolbar_h, .w = app.page_w, .h = app.height - app.toolbar_h };
+    }
+
+    /// Where the page lies in `r`, the page view or its scrolled
+    /// contents: inside its margins.
+    fn pageIn(r: Rect) Rect {
+        return .{ .x = r.x + 20, .y = r.y + page_top_margin, .w = r.w - 40, .h = r.h - page_top_margin - page_bottom_margin };
+    }
+
+    const page_top_margin = 12;
+    const page_bottom_margin = 16;
 
     /// How far in from a check box a note about it is, so the note's text
     /// starts where the box's label does.
@@ -524,9 +538,9 @@ pub const App = struct {
         const section = app.current orelse return app.passGrid();
         u.fill(.{ .y = tb_h, .w = width, .h = app.height - tb_h }, pal.gray);
         // The page, scrolling when the window is too short for it.
-        const s = u.beginScroll(Id.of("page", 0), app.pageArea(), app.page_h, &app.page_top);
+        const s = u.beginScroll(Id.of("page", 0), app.pageView(), page_top_margin + app.page_h + page_bottom_margin, &app.page_top);
         defer u.endScroll(s);
-        try app.passPage(section, s.content);
+        try app.passPage(section, pageIn(s.content));
     }
 
     /// The sections as icons with their titles beneath, in bands of
