@@ -1,10 +1,11 @@
-//! Network: as GNOME's Network and Wi-Fi panels, through NetworkManager:
+//! Network: as GNOME's Network and Wi-Fi panels, through NetworkManager
+//! or wifid:
 //! each wired connection with its state and address, to connect or
 //! disconnect; turning Wi-Fi on and off; and the Wi-Fi networks nearby,
 //! strongest first, to join, disconnect or forget. Joining a secured
 //! network the first time asks for its password in a panel at the bottom
-//! of the page; NetworkManager saves the network, so it joins again by
-//! itself.
+//! of the page; NetworkManager or wifid saves the network, so it joins
+//! again by itself.
 
 const std = @import("std");
 const c = @import("c");
@@ -130,10 +131,12 @@ pub const Page = struct {
     pub fn pass(p: *Page, app: *App, area: Rect) !void {
         const u = &app.ui;
         const n = p.bus;
+        var mb: [128]u8 = undefined;
+        const service = n.service();
         switch (n.state) {
             .no_bus => return message(app, area, "There is no system bus, so NetworkManager cannot be reached."),
-            .unknown => return message(app, area, "Asking NetworkManager\u{2026}"),
-            .absent => return message(app, area, "NetworkManager is not running."),
+            .unknown => return message(app, area, std.fmt.bufPrint(&mb, "Asking {s}\u{2026}", .{service}) catch ""),
+            .absent => return message(app, area, std.fmt.bufPrint(&mb, "{s} is not running.", .{service}) catch ""),
             .running => {},
         }
         var l = try u.layout(area, .{ .spacing = .wide });
@@ -143,7 +146,7 @@ pub const Page = struct {
             try wired_boxes.append(l.gpa, try addWired(&l, d));
         }
         const wifi_device = n.wifiDevice();
-        if (wired_boxes.items.len == 0 and wifi_device == null) return message(app, area, "This computer has no network devices that NetworkManager manages.");
+        if (wired_boxes.items.len == 0 and wifi_device == null) return message(app, area, std.fmt.bufPrint(&mb, "This computer has no network devices that {s} manages.", .{service}) catch "");
         const wifi = if (wifi_device != null) try p.addWifi(u, &l) else null;
         if (wifi == null) _ = try l.glue(l.root);
         var ask_buf: [256]u8 = undefined;

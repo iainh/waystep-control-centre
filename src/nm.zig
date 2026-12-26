@@ -1,5 +1,6 @@
 //! Networks through NetworkManager (org.freedesktop.NetworkManager on the
-//! system bus), as GNOME's Network and Wi-Fi panels use it: the devices,
+//! system bus), as GNOME's Network and Wi-Fi panels use it, or through
+//! wifid where it runs instead (wifid.zig fills in the same objects): the devices,
 //! access points, active connections, addresses and saved connections its
 //! ObjectManager reports, kept up to date from its signals; turning Wi-Fi
 //! on and off; joining a Wi-Fi network, with its password the first time;
@@ -12,6 +13,7 @@
 const std = @import("std");
 const c = @import("c");
 const dbus = @import("dbus.zig");
+const wifid = @import("wifid.zig");
 const Props = dbus.Props;
 const setString = dbus.setString;
 const boolean = dbus.boolean;
@@ -120,7 +122,7 @@ fn Objects(comptime T: type) type {
             return null;
         }
 
-        fn add(s: *Self, path: []const u8) ?*T {
+        pub fn add(s: *Self, path: []const u8) ?*T {
             if (s.get(path)) |x| return x;
             const p = gpa.dupeSentinel(u8, path, 0) catch return null;
             s.items.append(gpa, .{ .path = p }) catch {
@@ -139,7 +141,7 @@ fn Objects(comptime T: type) type {
             }
         }
 
-        fn clear(s: *Self) void {
+        pub fn clear(s: *Self) void {
             for (s.items.items) |*x| free(x);
             s.items.clearRetainingCapacity();
         }
@@ -183,14 +185,22 @@ pub const Nm = struct {
     ip4s: Objects(Ip4) = .{},
     saved: Objects(Saved) = .{},
     joining: ?Join = null,
+    /// Set when wifid manages the network instead of NetworkManager.
+    wifid: ?*wifid.Client = null,
     /// The last failure, for the page to show.
     err: ?[]const u8 = null,
     err_buf: [240]u8 = undefined,
 
-    /// Connects to the system bus and asks NetworkManager for its objects.
-    /// `n` must not move.
+    /// Connects to wifid when it is there, else to the system bus and
+    /// asks NetworkManager for its objects. `n` must not move.
     pub fn open(n: *Nm, wake_fd: i32) void {
         n.wake_fd = wake_fd;
+        if (wifid.Client.open()) |w| {
+            n.wifid = w;
+            n.fd = w.epoll;
+            n.state = .unknown;
+            return;
+        }
         const conn = c.dbus_bus_get_private(c.DBUS_BUS_SYSTEM, null) orelse return;
         n.conn = conn;
         c.dbus_connection_set_dispatch_status_function(conn, onDispatchStatus, n, null);
@@ -211,6 +221,7 @@ pub const Nm = struct {
 
     /// The socket is readable: reads and handles what came.
     pub fn ready(n: *Nm) void {
+        if (n.wifid) |w| return w.ready(n);
         const conn = n.conn orelse return;
         _ = c.dbus_connection_read_write(conn, 0);
         n.pump();
@@ -245,6 +256,11 @@ pub const Nm = struct {
     }
 
     // ---- what the page asks about ----
+
+    /// What manages the network, for the page to name.
+    pub fn service(n: *const Nm) []const u8 {
+        return if (n.wifid != null) "wifid" else "NetworkManager";
+    }
 
     /// The first Wi-Fi device NetworkManager manages.
     pub fn wifiDevice(n: *Nm) ?*Device {
@@ -290,7 +306,7 @@ pub const Nm = struct {
         n.send(m, .{ .kind = .objects });
     }
 
-    fn lost(n: *Nm) void {
+    pub fn lost(n: *Nm) void {
         n.state = .absent;
         n.devices.clear();
         n.aps.clear();
@@ -386,6 +402,7 @@ pub const Nm = struct {
     /// Turns Wi-Fi on or off.
     pub fn setWifi(n: *Nm, on: bool) void {
         n.err = null;
+        if (n.wifid) |w| return w.call(n, "io.wifid.SetWifiEnabled", .{ .enabled = on }, .op, "Could not turn Wi-Fi on or off.");
         const m = c.dbus_message_new_method_call(nm, nm_path, props_iface, "Set") orelse return;
         var it: c.DBusMessageIter = undefined;
         c.dbus_message_iter_init_append(m, &it);
@@ -401,6 +418,7 @@ pub const Nm = struct {
 
     /// Asks the Wi-Fi devices to look for networks now.
     pub fn scan(n: *Nm) void {
+        if (n.wifid) |w| return w.call(n, "io.wifid.Scan", .{}, .ignore, "");
         for (n.devices.items.items) |*d| {
             if (d.kind != wifi or !d.managed()) continue;
             const m = method(d.path, "org.freedesktop.NetworkManager.Device.Wireless", "RequestScan") orelse continue;
@@ -424,6 +442,12 @@ pub const Nm = struct {
         const name = gpa.dupe(u8, ssid) catch return;
         const sec = security(ap);
         n.joining = .{ .ssid = name, .secured = sec != .open };
+        // wifid saves a new network once it is joined, and uses the saved
+        // password when none is given.
+        if (n.wifid) |w| {
+            n.joining.?.saved = password == null and n.savedFor(ssid) != null;
+            return w.call(n, "io.wifid.Connect", .{ .ssid = ssid, .passphrase = password }, .join, "");
+        }
         if (password == null) if (n.savedFor(ssid)) |s| {
             n.joining.?.saved = true;
             const m = c.dbus_message_new_method_call(nm, nm_path, nm, "ActivateConnection") orelse return;
@@ -472,6 +496,14 @@ pub const Nm = struct {
     /// best, or a new one.
     pub fn connectDevice(n: *Nm, d: *const Device) void {
         n.err = null;
+        if (n.wifid) |w| {
+            // A saved wired profile, else wifid's own default one.
+            var profile: []const u8 = "Wired";
+            for (n.saved.items.items) |s| {
+                if (eql(u8, s.kind, "802-3-ethernet")) profile = s.id;
+            }
+            return w.call(n, "io.wifid.Activate", .{ .profile = profile, .device = d.iface }, .op, "Could not connect the wired network.");
+        }
         const m = c.dbus_message_new_method_call(nm, nm_path, nm, "ActivateConnection") orelse return;
         var it: c.DBusMessageIter = undefined;
         c.dbus_message_iter_init_append(m, &it);
@@ -484,6 +516,7 @@ pub const Nm = struct {
     /// Disconnects a device; it stays so until connected again.
     pub fn disconnect(n: *Nm, d: *const Device) void {
         n.err = null;
+        if (n.wifid) |w| return w.call(n, "io.wifid.Disconnect", .{ .device = d.iface }, .op, "Could not disconnect.");
         const m = method(d.path, device_iface, "Disconnect") orelse return;
         n.send(m, .{ .kind = .op, .fail_text = "Could not disconnect." });
     }
@@ -491,6 +524,7 @@ pub const Nm = struct {
     /// Deletes a saved connection.
     pub fn forget(n: *Nm, s: *const Saved) void {
         n.err = null;
+        if (n.wifid) |w| return w.call(n, "io.wifid.DeleteProfile", .{ .id = s.id }, .op, "Could not forget the network.");
         const m = method(s.path, connection_iface, "Delete") orelse return;
         n.send(m, .{ .kind = .op, .fail_text = "Could not forget the network." });
     }
@@ -510,7 +544,7 @@ pub const Nm = struct {
         n.joinFailed();
     }
 
-    fn joinFailed(n: *Nm) void {
+    pub fn joinFailed(n: *Nm) void {
         const j = n.joining orelse return;
         // A connection saved with a wrong password is not kept.
         if (j.added) |p| if (method(p, connection_iface, "Delete")) |m| n.send(m, .{ .kind = .ignore });
@@ -522,7 +556,7 @@ pub const Nm = struct {
         n.dropJoin();
     }
 
-    fn dropJoin(n: *Nm) void {
+    pub fn dropJoin(n: *Nm) void {
         const j = n.joining orelse return;
         gpa.free(j.ssid);
         if (j.active) |p| gpa.free(p);

@@ -678,7 +678,7 @@ pub const App = struct {
         app.win.redraw();
     }
 
-    /// NetworkManager sent something.
+    /// NetworkManager or wifid sent something.
     fn onNetworkManager(ctx: *anyopaque, _: i32) void {
         const app: *App = @ptrCast(@alignCast(ctx));
         app.network.bus.ready();
@@ -871,6 +871,7 @@ test {
     _ = @import("pages/power.zig");
     _ = @import("bluez.zig");
     _ = @import("nm.zig");
+    _ = @import("wifid.zig");
     _ = @import("thumbs.zig");
     _ = @import("portal.zig");
     _ = @import("passwd.zig");
